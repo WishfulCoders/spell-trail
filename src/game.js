@@ -231,18 +231,119 @@ export function capMode(wanted, ceiling) {
 }
 
 const DAY_MS = 86_400_000
+
+// The player's calendar day, rolling over at their local midnight. A UTC day
+// would end at 5pm for a family in Denver, so a word missed before dinner would
+// be "due tomorrow" ten minutes later, and an after-school trail and an
+// after-dinner one would count as two days of practice.
+//
+// The number is the local date counted the way a UTC day number counts it
+// (days since 1 Jan 1970), so day numbers stored before this changed still
+// mean the same date, give or take the evening hours, rather than a different
+// era. DST does not matter: the date is read, not the elapsed time.
 export function dayOf(now) {
-  return Math.floor(now / DAY_MS)
+  const date = new Date(now)
+  return Math.floor(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / DAY_MS)
+}
+
+// The timestamp of local midnight at the start of `day` (a `dayOf` number).
+// Built from the date rather than day × 24h, so a day that is 23 or 25 hours
+// long across a clock change still starts at midnight.
+export function startOfDay(day) {
+  const date = new Date(day * DAY_MS)
+  return new Date(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()).getTime()
+}
+
+/* -------------------------------------------------------- spaced review -- */
+
+// Days until a word comes back, one step per independent success: typed from
+// sound alone, first attempt. A word's step and due time live on its stat as
+// `reviewStep` and `reviewDue`; they are deliberately not in DEFAULT_WORD_STAT,
+// so an older save that never had a schedule loads exactly as it always did.
+// `awardAnswer` carries them through untouched — only `recordAnswer` in
+// tutor.js knows whether an answer was independent.
+//
+// Spelled right when the last interval comes round, a word retires: it has
+// held for a month after four earlier checks, and reviewing every learned
+// word once a month forever would outgrow the few review slots a daily quest
+// has. `reviewRetired` records when, so a retired word (no due time, retired
+// stamp) can be told from one never scheduled (no due time, no stamp). Any
+// later first-attempt miss puts it back at the start like any other word.
+export const REVIEW_INTERVALS = [1, 3, 7, 14, 30]
+export const SCHEDULE_FIELDS = ['reviewStep', 'reviewDue', 'reviewRetired']
+
+// Tuning knob: how many steps a success moves a word that has never been
+// missed. Two skips every other interval (1 day, then 7, then 30, then
+// retired), which is where most of the review load comes from; a word with
+// any miss on record takes every step. The first success always schedules the
+// one-day check, because it is the first time the word was typed, not a review.
+export const FAST_LANE_STEPS = 2
+
+function scheduleOf(stat) {
+  const out = {}
+  for (const key of SCHEDULE_FIELDS) if (stat && stat[key] !== undefined) out[key] = stat[key]
+  return out
+}
+
+export function isRetired(stat) {
+  return Number(stat?.reviewRetired) > 0
+}
+
+// Due times land on the player's local midnight rather than exactly N×24h
+// later, so a word typed at 7pm is due at breakfast the next day, not at 7pm.
+// A due time saved before days were local sits at a UTC midnight instead; it
+// is left alone, and only brings that one review a few hours forward or back.
+export function scheduleReview(stat, success, now) {
+  const step = Math.min(Math.max(0, Math.floor(Number(stat?.reviewStep) || 0)), REVIEW_INTERVALS.length)
+  const due = Number(stat?.reviewDue) || 0
+  if (!success) return { reviewStep: 0, reviewDue: startOfDay(dayOf(now) + 1), reviewRetired: 0 }
+  // Retired stays retired: spelling it again only confirms it.
+  if (isRetired(stat)) return { reviewStep: step, reviewDue: 0, reviewRetired: Number(stat.reviewRetired) }
+  // Typing a word again before it is due proves nothing about spacing, so it
+  // neither advances the step nor pulls the next review closer.
+  if (step > 0 && due > now) return { reviewStep: step, reviewDue: due, reviewRetired: 0 }
+  if (step >= REVIEW_INTERVALS.length) return { reviewStep: step, reviewDue: 0, reviewRetired: now }
+  const clean = !(Number(stat?.lastWrong) > 0)
+  const next = Math.min(step + (clean && step > 0 ? FAST_LANE_STEPS : 1), REVIEW_INTERVALS.length)
+  return { reviewStep: next, reviewDue: startOfDay(dayOf(now) + REVIEW_INTERVALS[next - 1]), reviewRetired: 0 }
+}
+
+// The short way back for a word whose pattern is already retained (see
+// recordAnswer in tutor.js). The pattern has proved itself, so one missed word
+// is a slip to recheck, not a word to relearn over two months: the miss brings
+// it back the next day, a success then brings it back once more about a week
+// later, and a success then retires it again. A miss anywhere on the way
+// restarts it. Tuning knob, like FAST_LANE_STEPS.
+export const RETURN_INTERVALS = [1, 7]
+
+export function scheduleReturn(stat, success, now) {
+  const step = Math.min(Math.max(0, Math.floor(Number(stat?.reviewStep) || 0)), RETURN_INTERVALS.length - 1)
+  const due = Number(stat?.reviewDue) || 0
+  if (!success) return { reviewStep: 0, reviewDue: startOfDay(dayOf(now) + RETURN_INTERVALS[0]), reviewRetired: 0 }
+  if (isRetired(stat)) return { reviewStep: step, reviewDue: 0, reviewRetired: Number(stat.reviewRetired) }
+  // Spelled again before it comes back, say later the same day as the miss,
+  // it has not been rechecked yet.
+  if (due > now) return { reviewStep: step, reviewDue: due, reviewRetired: 0 }
+  const next = step + 1
+  if (next >= RETURN_INTERVALS.length) return { reviewStep: step, reviewDue: 0, reviewRetired: now }
+  return { reviewStep: next, reviewDue: startOfDay(dayOf(now) + RETURN_INTERVALS[next]), reviewRetired: 0 }
 }
 
 // A grown-up marking the written test. Ticked means the word is passed off
 // and leaves review camp; unticked means it was misspelled on paper, which is
-// a miss like any other and sends it back to camp.
-export function markWritten(progress, word, passed, { now = Date.now() } = {}) {
+// a miss like any other and sends it back to camp. Spelling to dictation on
+// paper is independent spelling, so it moves the review schedule the same way
+// a typed answer does.
+//
+// `schedule` decides the word's review fields; the tutor passes its own (see
+// recordWritten in tutor.js) so a word whose pattern is retained stays off the
+// schedule. On its own this moves the ordinary ladder.
+export function markWritten(progress, word, passed, { now = Date.now(), schedule = scheduleReview } = {}) {
   const previous = progress.mastered[word] || DEFAULT_WORD_STAT
   const stat = passed
     ? {
       ...previous,
+      ...schedule(previous, true, now),
       passedOff: now,
       written: now,
       sinceWrong: Math.max(previous.sinceWrong || 0, REVIEW_CLEAR),
@@ -252,6 +353,7 @@ export function markWritten(progress, word, passed, { now = Date.now() } = {}) {
     }
     : {
       ...previous,
+      ...schedule(previous, false, now),
       passedOff: 0,
       written: 0,
       sinceWrong: 0,
@@ -327,16 +429,61 @@ const MODE_REQUIREMENTS = {
   type: () => true,
 }
 
+// The pattern exercises (src/exercises.jsx). They are kept out of MODES, which
+// is what the ordinary round planner may pick, so no tier, list, review or
+// pass-off trail plans one. A second look can still be one: review camp hands
+// buildRound curriculum entries, and `easierMode` steps a missed curriculum
+// word down its own ladder (spot, gap, boxes, build), so a review-camp miss
+// may come back as a pattern exercise. That is intended. Each one needs the
+// hand-aligned graphemes that only curriculum words carry (`fix` included, although its component
+// only reads `distractors`), so a tier word or a parent's list word supports
+// exactly the modes it always did.
+export const PATTERN_MODES = ['spot', 'sort', 'gap', 'boxes', 'fix', 'build']
+
+const hasGraphemes = (word) => Array.isArray(word?.graphemes) && word.graphemes.length > 0
+
+// Whether an entry carries a hand alignment with a usable focus: graphemes,
+// and a focus index that points into them. The one check for "this word can
+// show and teach its pattern", used by the modes, the tutor and the UI.
+export function hasFocus(word) {
+  return hasGraphemes(word) && Number.isInteger(word.focus) && word.focus >= 0 && word.focus < word.graphemes.length
+}
+
+Object.assign(MODE_REQUIREMENTS, {
+  spot: hasFocus,
+  // A sort item is built for the occasion: it carries its own bins and cards.
+  sort: (word) => Array.isArray(word.bins) && word.bins.length >= 2 && Array.isArray(word.cards) && word.cards.length >= 2,
+  gap: (word) => hasFocus(word) && Array.isArray(word.options) && word.options.length >= 2,
+  boxes: (word) => hasGraphemes(word) && word.graphemes.length >= 2,
+  fix: (word) => hasGraphemes(word) && Array.isArray(word.distractors) && word.distractors.length >= 1,
+  build: (word) => typeof word.base === 'string' && Boolean(word.base) && typeof word.suffix === 'string' && Boolean(word.suffix),
+})
+
+// Modes that need speech: typing from the spoken word, and sorting words heard
+// one at a time.
+const AUDIO_MODES = ['type', 'sort']
+
 export function supportedModes(word, { audio = true } = {}) {
-  return MODES.filter((mode) => {
-    if (mode === 'type' && !audio) return false
+  return [...MODES, ...PATTERN_MODES].filter((mode) => {
+    if (AUDIO_MODES.includes(mode) && !audio) return false
     return MODE_REQUIREMENTS[mode](word)
   })
 }
 
+// Easiest to hardest across every mode, for stepping down from a pattern mode
+// a word cannot do. The ordinary ladder below stays as it was.
+export const PATTERN_MODE_DIFFICULTY = ['listen', 'spot', 'missing', 'gap', 'chunks', 'boxes', 'build', 'fix', 'memory', 'type']
+
 export function resolveMode(word, wanted, { audio = true } = {}) {
   const available = supportedModes(word, { audio })
   if (available.includes(wanted)) return wanted
+  if (PATTERN_MODES.includes(wanted)) {
+    // Sort sits beside spot: both are recognition, neither asks for a spelling.
+    const rank = PATTERN_MODE_DIFFICULTY.indexOf(wanted === 'sort' ? 'spot' : wanted)
+    for (let step = wanted === 'sort' ? rank : rank - 1; step >= 0; step -= 1) {
+      if (available.includes(PATTERN_MODE_DIFFICULTY[step])) return PATTERN_MODE_DIFFICULTY[step]
+    }
+  }
   // Step down the difficulty ladder rather than jumping to an arbitrary mode:
   // a word that cannot be typed should land on the next-hardest thing it can
   // do, not on the easiest. Below the ladder, prefer any non-typing fallback so
@@ -354,8 +501,30 @@ export function resolveMode(word, wanted, { audio = true } = {}) {
 // reach for.
 export const MODE_DIFFICULTY = ['listen', 'missing', 'chunks', 'memory', 'type']
 
+// The second-look ladder for a curriculum word. A missed spelling of a
+// pattern word is a missed grapheme, so the second look should put the word's
+// sounds back in front of the child — tiles in sound boxes, then the missing
+// grapheme — rather than flash the whole word in memory trail, which shows the
+// answer without teaching where it went wrong. Suffix words build from base +
+// suffix in place of boxes. Modes off the ladder enter it where they sit.
+const SECOND_LOOK = ['listen', 'spot', 'gap', 'boxes', 'type']
+const SECOND_LOOK_ENTRY = { sort: 1, missing: 2, chunks: 3, build: 3, fix: 4, memory: 4 }
+
+function patternEasierMode(word, mode, available) {
+  const ladder = MODE_REQUIREMENTS.build(word) ? SECOND_LOOK.map((entry) => (entry === 'boxes' ? 'build' : entry)) : SECOND_LOOK
+  const current = ladder.includes(mode) ? ladder.indexOf(mode) : SECOND_LOOK_ENTRY[mode] ?? -1
+  for (let step = current - 1; step >= 0; step -= 1) {
+    if (available.includes(ladder[step])) return ladder[step]
+  }
+  return null
+}
+
 export function easierMode(word, mode, { audio = true } = {}) {
   const available = supportedModes(word, { audio })
+  if (hasGraphemes(word)) {
+    const easier = patternEasierMode(word, mode, available)
+    if (easier) return easier
+  }
   const current = MODE_DIFFICULTY.indexOf(mode)
   for (let step = current - 1; step >= 0; step -= 1) {
     if (available.includes(MODE_DIFFICULTY[step])) return MODE_DIFFICULTY[step]
@@ -365,8 +534,12 @@ export function easierMode(word, mode, { audio = true } = {}) {
 
 // A missed word comes back before the trail ends, one step easier than the
 // mode it was missed in — seeing it again is the point, not scoring it again.
+//
+// The introductions do not come back with it: the word has been met now, and
+// the pattern's discover card belongs to the first question of the trail.
 export function makeRetry(item, { audio = true } = {}) {
-  return { ...item, mode: easierMode(item, item.mode, { audio }), retry: true }
+  const { meet: _meet, intro: _intro, ...rest } = item
+  return { ...rest, mode: easierMode(item, item.mode, { audio }), retry: true }
 }
 
 // The two modes that ask a player to produce the whole word from nothing on
@@ -552,6 +725,9 @@ export function awardAnswer(progress, word, isCorrect, {
     typedDays: typedDays.slice(-10),
     passedOff: isCorrect ? (passOff && mode === 'type' ? now : previous?.passedOff || 0) : (practice ? previous?.passedOff || 0 : 0),
     written: isCorrect || practice ? previous?.written || 0 : 0,
+    // The stat is rebuilt from scratch above, so anything it does not own has
+    // to be carried across or it would be wiped by every answer.
+    ...scheduleOf(previous),
   }
 
   return {

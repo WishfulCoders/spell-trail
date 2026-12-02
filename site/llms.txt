@@ -13,6 +13,9 @@ the AGPL-3.0.
 - Five-minute spelling trails of 3 to 16 words.
 - Six tiers of 64 hand-written words covering grades 1 to 8 (roughly ages 6 to 14).
 - Parents can paste in this week's spelling list from school.
+- A short daily quest teaches spelling patterns (which letters spell which sound) across 52 patterns and 520 hand-aligned words, then checks them again after a gap.
+- Wrong answers get a specific, rule-based explanation. It runs on the device: no AI, no network.
+- A grown-up progress report shows typed accuracy, whether words stuck, and common mix-ups. It is a record of practice, not a diagnosis.
 - Any list prints as a practice sheet, a written test, or a word list, so practice can happen on paper.
 - Five question modes: listen and spot, fill the gap, build the word, memory
   trail, and typing checkpoint.

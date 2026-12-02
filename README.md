@@ -48,6 +48,26 @@ the only thing that ever leaves the device is a backup a grown-up explicitly ask
   ordinary trail — reaches *spelled*; only a dedicated **pass-off trail**, or a grown-up
   ticking it off on a written test, reaches *passed*. A later slip knocks a word straight
   back off *passed*, on purpose: it means "can spell it today," not "could once."
+- **Spelling patterns, taught by a daily quest.** Beyond word lists, Spell Trail teaches
+  *which letters spell which sound*: 52 patterns in 21 families, such as `igh`, `i_e` and
+  `y` for the long i, or doubling a letter before an ending, over 520 hand-aligned words.
+  A quest of about eleven questions reviews words that are due, then teaches one pattern
+  with sound boxes, sorting, and spotting a misspelling. Evidence is kept per pattern and
+  counts differently depending on how much help the child had: only typing a word from the
+  spoken word alone is *independent*, and a pattern is called retained only after it held
+  up on separate days, after a gap, and in words that were never taught.
+- **Spaced review.** A word typed from sound steps through 1, 3, 7, 14 and 30 days and
+  then retires; a first-try miss sends it back to the start. A retained pattern is spot
+  checked with one word now and then instead of reviewing all its words forever. New
+  patterns wait while too many words are due.
+- **Feedback that says what happened.** A wrong spelling is read against the word's
+  letters-to-sounds alignment, so the child hears that *brite* sounds right but this word
+  uses `igh`, or that a silent letter was missed. It is rule-based and runs on the device;
+  there is no AI and no network call.
+- **A grown-up report and an optional starting-point check.** The report shows typed
+  accuracy, delayed recall and transfer separately (never one blended score), the most
+  common mix-ups, and recent misspellings. It is a record of practice, not an assessment.
+  Words noticed while reading can be added in one step.
 - **384 hand-authored words** across six tiers. Every word carries a sentence, syllable
   chunks, two *plausible* misspellings, and a fill-the-gap blank. The decoys are written
   by hand, because generated ones tend to be non-words a child can rule out without
@@ -68,7 +88,8 @@ the only thing that ever leaves the device is a backup a grown-up explicitly ask
 ## Privacy, in one paragraph
 
 There are no accounts and no analytics beyond Cloudflare's cookieless Web Analytics,
-which is disclosed by name in the app. Progress is `localStorage` on the device. Backup
+which is disclosed by name in the app. Progress is `localStorage` on the device, including a short record of recent answers
+(what was typed) that feeds the feedback and the report. Backup
 is opt-in: it mints a random four-part code like `otter-sequoia-thicket-3341`, stores the
 profile blob under that code, and the code is the only key — anyone holding it can read
 that backup, which the UI says plainly. Backups can be deleted from the same panel and
@@ -110,7 +131,7 @@ npm run build
 | **Backend** | One Cloudflare Worker (`worker/index.js`) — three endpoints, all for backups |
 | **Storage** | `localStorage` on device; Cloudflare KV for opt-in backup blobs |
 | **Speech** | The browser's own `SpeechSynthesis`, with voice scoring in `src/speech.js` |
-| **Tests** | Vitest, including invariant tests over all 384 words |
+| **Tests** | Vitest, including invariant tests over all 384 tier words and the 520 curriculum words |
 | **Landing site** | One hand-written HTML file in `site/`, on GitHub Pages |
 
 The interesting part is `src/game.js`. A round has three independent inputs — the word
@@ -120,6 +141,10 @@ syllable chunks can't be a build-the-word question, so the planner steps *down* 
 difficulty ladder rather than rendering something unanswerable. The same guard is what
 makes the app work on a device with no speech voices at all. A word's own mastery caps
 how hard it can be asked, too — a word met for the first time is never a blank text box.
+
+Pattern teaching sits on top of that: `src/curriculum/` holds the patterns, `src/tutor.js`
+the evidence, schedule and daily quest, `src/analysis.js` the error analysis, and
+`src/exercises.jsx` the pattern exercises. They are all pure and tested without a browser.
 
 [CLAUDE.md](./CLAUDE.md) has the full architecture notes, the design reasoning behind
 review camp and the XP curve, and the deployment/ops detail.

@@ -1,5 +1,6 @@
 import { ROUND_LENGTH, STORAGE_KEY as LEGACY_KEY, clampRoundLength, newProgress, normalizeProgress } from './game.js'
 import { COMPANIONS, DEFAULT_COMPANION, companionById } from './shop.js'
+import { normalizeTutor } from './tutor.js'
 
 export const PROFILE_STORAGE_KEY = 'spell-trail-profiles-v1'
 export const MAX_PROFILES = 6
@@ -31,7 +32,7 @@ export function createProfile(name, index = 0) {
     color: PROFILE_COLORS[index % PROFILE_COLORS.length],
     avatar: FREE_COMPANION_IDS[index % FREE_COMPANION_IDS.length] || DEFAULT_COMPANION,
     createdAt: Date.now(),
-    progress: newProgress(),
+    progress: freshProgress(),
     packs: [],
     unlocked: [],
     roundLength: ROUND_LENGTH,
@@ -39,6 +40,18 @@ export function createProfile(name, index = 0) {
     // rather than Base Camp every time. Null means "pick a sensible default".
     lastSelection: null,
   }
+}
+
+// Every progress the app holds has been through both loaders: game.js's for
+// the word ladder and XP, then the tutor's for pattern skills, the review
+// schedule and the attempt log. An older save gains those fields and keeps
+// everything else.
+export function loadProgressFrom(raw) {
+  return normalizeTutor(normalizeProgress(raw))
+}
+
+export function freshProgress() {
+  return normalizeTutor(newProgress())
 }
 
 const FREE_COMPANION_IDS = COMPANIONS.filter((entry) => entry.cost === 0).map((entry) => entry.id)
@@ -73,7 +86,7 @@ function normalizeProfile(raw, index) {
     color: PROFILE_COLORS.includes(raw.color) ? raw.color : base.color,
     avatar: companionIdFrom(raw.avatar) || base.avatar,
     createdAt: Number(raw.createdAt) || base.createdAt,
-    progress: normalizeProgress(raw.progress),
+    progress: loadProgressFrom(raw.progress),
     packs: Array.isArray(raw.packs) ? raw.packs.map(normalizePack).filter(Boolean) : [],
     unlocked: Array.isArray(raw.unlocked)
       ? [...new Set(raw.unlocked.filter((id) => companionById(id)))]
@@ -160,7 +173,7 @@ function migrateLegacy(storage) {
   try {
     const legacy = storage.getItem(LEGACY_KEY)
     if (!legacy) return null
-    const progress = normalizeProgress(JSON.parse(legacy))
+    const progress = loadProgressFrom(JSON.parse(legacy))
     if (!progress.wordsPracticed && !progress.xp) return null
     const profile = { ...createProfile('', 0), progress }
     return { activeId: profile.id, profiles: [profile], settings: { ...DEFAULT_SETTINGS }, backupCode: null }

@@ -4,7 +4,6 @@ import {
   ROUND_LENGTH,
   ROUND_LENGTH_OPTIONS,
   SESSION_BONUS,
-  awardAnswer,
   blankSentence,
   buildRound,
   canPassOff,
@@ -12,10 +11,9 @@ import {
   levelFromXp,
   levelProgress,
   makeRetry,
-  markWritten,
+  hasFocus,
   masteryCounts,
   masteryOf,
-  newProgress,
   passedCount,
   passOffWords,
   REVIEW_RECALL_SHARE,
@@ -26,6 +24,17 @@ import {
   xpToNextLevel,
 } from './game.js'
 import { MODE_REGISTRY } from './modes.jsx'
+import { EXERCISE_REGISTRY, GraphemeWord } from './exercises.jsx'
+import { analyzeAttempt } from './analysis.js'
+import { PATTERN_WORDS, patternById, patternWord } from './curriculum/index.js'
+import {
+  SPELLING_MODES, buildDiagnostic, buildMission, finishDiagnostic, finishesDiagnostic, markShown, needsDiagnostic, recordAnswer,
+  recordWritten,
+} from './tutor.js'
+import { comesBack, describePattern, feedbackLead, introWords, patternTitle, skillNote, trackSkill } from './quest.js'
+import {
+  DiagnosticComplete, DiagnosticOffer, PatternIntroStep, PatternMap, QuestComplete, TodayQuest,
+} from './Quest.jsx'
 import {
   MAX_NAME_LENGTH,
   MAX_PROFILES,
@@ -34,6 +43,7 @@ import {
   cleanName,
   createPack,
   defaultSelection,
+  freshProgress,
   loadStore,
   removeProfile,
   renameProfile,
@@ -55,7 +65,9 @@ import {
 } from './shop.js'
 import { bestVoiceUri, listVoices, onVoicesChanged, speak, speechReady, stopSpeaking } from './speech.js'
 import { deleteBackup, loadBackup, saveBackup } from './backup.js'
-import { MAX_PACK_WORDS, buildPackWords, parseEntries } from './wordgen.js'
+import { MAX_PACK_WORDS, MAX_WORD_LENGTH, buildPackWords, parseEntries } from './wordgen.js'
+import { BOOK_LIST_NAME, addBookWord, noticeWord } from './bookwords.js'
+import Report from './Report.jsx'
 import { DEFAULT_TIER_ID, WORD_TIERS } from './words.js'
 import { DEFAULT_SHEET, SHEETS, learningWords, listIdFor, printableLists, sheetWords } from './print.js'
 
@@ -77,10 +89,10 @@ export const SUPPORT_EMAIL = 'support@spelltrail.app'
 const VOICE_POLL_MS = 250
 const VOICE_GIVE_UP_MS = 4000
 
-const VIEW_HASHES = { home: '', family: '#grown-ups', print: '#print', rewards: '#rewards', privacy: '#privacy', game: '#trail', complete: '#complete' }
+const VIEW_HASHES = { home: '', family: '#grown-ups', print: '#print', report: '#report', rewards: '#rewards', privacy: '#privacy', game: '#trail', complete: '#complete' }
 
 function viewFromLocation() {
-  const match = Object.entries(VIEW_HASHES).find(([view, hash]) => ['family', 'print', 'rewards', 'privacy'].includes(view) && hash === window.location.hash)
+  const match = Object.entries(VIEW_HASHES).find(([view, hash]) => ['family', 'print', 'report', 'rewards', 'privacy'].includes(view) && hash === window.location.hash)
   return match?.[0] || 'home'
 }
 
@@ -118,11 +130,16 @@ export const REVIEW_COLOR = '#b4713c'
 
 const ALL_TIER_WORDS = WORD_TIERS.flatMap((tier) => tier.words)
 
-// A pack word that repeats a tier word keeps the tier's richer entry, so review
-// camp asks it in every mode rather than only the ones a typed-in word supports.
-function knownWords(profile) {
+// Every word this player could know: the pattern curriculum, the tiers, and
+// their own lists. Where a word is in more than one, the richest entry wins —
+// the curriculum's carries the hand-aligned graphemes the pattern exercises
+// and the error feedback read, and a tier's carries hand-written decoys a
+// typed-in word lacks — so review camp and the daily quest ask it in every
+// mode it can support. Words never met cost nothing here: review camp and the
+// due list only pick up words with a record.
+function knownWords(packs) {
   const seen = new Map()
-  for (const entry of [...ALL_TIER_WORDS, ...profile.packs.flatMap((pack) => pack.words)]) {
+  for (const entry of [...PATTERN_WORDS, ...ALL_TIER_WORDS, ...packs.flatMap((pack) => pack.words)]) {
     if (!seen.has(entry.word)) seen.set(entry.word, entry)
   }
   return [...seen.values()]
@@ -220,7 +237,7 @@ function TrackCard({ track, selected, passed, roundLength, note, passOff, onSele
             <i aria-hidden="true">★</i>
           </button>
         ) : passOff.left === 0 ? (
-          <p className="passoff-note">Every word on this list is passed off. Keep practising to hold on to them.</p>
+          <p className="passoff-note">Every word on this list is passed off. Keep practicing to hold on to them.</p>
         ) : (
           <p className="passoff-note">
             Meet every word in a trail to unlock the pass-off — {passOff.unmet} to go.
@@ -231,109 +248,116 @@ function TrackCard({ track, selected, passed, roundLength, note, passOff, onSele
   )
 }
 
-function Home({ profile, selection, source, review, audio, onSelect, onStart, onShowRewards, onShowFamily }) {
+function Home({
+  profile, selection, review, audio, mission, diagnosticCount, onSelect, onStart, onStartQuest, onStartDiagnostic,
+  onSkipDiagnostic, onPracticePattern, onShowRewards, onShowFamily,
+}) {
   const { progress } = profile
   const level = levelFromXp(progress.xp)
   const accuracy = progress.wordsPracticed ? Math.round((progress.correctAnswers / progress.wordsPracticed) * 100) : 0
-  const roundLength = Math.min(profile.roundLength || ROUND_LENGTH, source.words.length)
   return (
     <main id="main-content" tabIndex="-1" className="home-shell">
       <section className="welcome-card">
         <div className="welcome-copy">
           <span className="soft-label">{profile.name.toUpperCase()}'S ADVENTURE</span>
           <h1>Ready for a quick<br /><em>word quest?</em></h1>
-          <p>Pick a trail below and tap start. {roundLength} small challenges, no timer, and you can hear every word as many times as you need.</p>
-          <a className="primary-button" href="#choose-level">
-            <span>Choose your trail</span>
-            <b>{WORD_TIERS.length} levels{profile.packs.length ? ` · ${profile.packs.length} list${profile.packs.length === 1 ? '' : 's'} from your grown-up` : ''}</b>
-            <i aria-hidden="true">↓</i>
-          </a>
+          <TodayQuest mission={mission} onStart={onStartQuest} />
         </div>
         <div className="hero-art" aria-hidden="true">
           <img src="/trail-scene.svg" alt="" />
         </div>
       </section>
 
-      {review.length ? (
-        <section className="tier-section" aria-labelledby="review-camp">
-          <div className="section-heading">
-            <div><span className="soft-label">SECOND CHANCES</span><h2 id="review-camp">Review camp</h2></div>
-            <p>The words you missed, waiting in one place.</p>
-          </div>
-          <div className="tier-grid">
-            <TrackCard
-              track={{ kind: 'review', label: 'Review Camp', color: REVIEW_COLOR, icon: '🏕️', words: review }}
-              selected={selection.kind === 'review'}
-              roundLength={Math.min(profile.roundLength || ROUND_LENGTH, review.length)}
-              note="Spell one from memory twice and it leaves camp"
-              onSelect={() => onSelect({ kind: 'review' })}
-              onStart={onStart}
-            >
-              <strong>Review camp</strong>
-              <b>{review.length} word{review.length === 1 ? '' : 's'} waiting</b>
-              <small>{review.slice(0, 4).map((entry) => entry.word).join(', ')}{review.length > 4 ? '…' : ''}</small>
-            </TrackCard>
-          </div>
-        </section>
+      {diagnosticCount ? (
+        <DiagnosticOffer count={diagnosticCount} onStart={onStartDiagnostic} onSkip={onSkipDiagnostic} />
       ) : null}
 
-      {profile.packs.length ? (
-        <section className="tier-section" aria-labelledby="this-week">
+      <PatternMap progress={progress} onPractice={onPracticePattern} />
+
+      {/* The trail map: review camp, the grown-up's lists and the six levels,
+          exactly as before the tutor — "or choose a trail yourself" lands here. */}
+      <div id="trails" className="trail-map">
+        {review.length ? (
+          <section className="tier-section" aria-labelledby="review-camp">
+            <div className="section-heading">
+              <div><span className="soft-label">SECOND CHANCES</span><h2 id="review-camp">Review camp</h2></div>
+              <p>The words you missed, waiting in one place.</p>
+            </div>
+            <div className="tier-grid">
+              <TrackCard
+                track={{ kind: 'review', label: 'Review Camp', color: REVIEW_COLOR, icon: '🏕️', words: review }}
+                selected={selection.kind === 'review'}
+                roundLength={Math.min(profile.roundLength || ROUND_LENGTH, review.length)}
+                note="Spell one from memory twice and it leaves camp"
+                onSelect={() => onSelect({ kind: 'review' })}
+                onStart={onStart}
+              >
+                <strong>Review camp</strong>
+                <b>{review.length} word{review.length === 1 ? '' : 's'} waiting</b>
+                <small>{review.slice(0, 4).map((entry) => entry.word).join(', ')}{review.length > 4 ? '…' : ''}</small>
+              </TrackCard>
+            </div>
+          </section>
+        ) : null}
+
+        {profile.packs.length ? (
+          <section className="tier-section" aria-labelledby="this-week">
+            <div className="section-heading">
+              <div><span className="soft-label">FROM YOUR GROWN-UP</span><h2 id="this-week">This week's words</h2></div>
+              <p>Spelling lists typed in for you.</p>
+            </div>
+            <div className="tier-grid">
+              {profile.packs.map((pack) => {
+                const counts = masteryCounts(progress, pack.words)
+                return (
+                  <TrackCard
+                    key={pack.id}
+                    track={{ kind: 'pack', label: pack.name, color: profile.color, icon: '📝', words: pack.words }}
+                    selected={selection.kind === 'pack' && selection.id === pack.id}
+                    passed={passedCount(progress, pack.words)}
+                    roundLength={Math.min(profile.roundLength || ROUND_LENGTH, pack.words.length)}
+                    // Typing from sound alone is the whole point of a pass-off, so
+                    // a device with no voices does not offer one at all.
+                    passOff={audio ? {
+                      ready: canPassOff(progress, pack.words),
+                      unmet: counts.new,
+                      left: pack.words.length - passedCount(progress, pack.words),
+                      onStart: () => { onSelect({ kind: 'pack', id: pack.id, passOff: true }); onStart() },
+                    } : null}
+                    onSelect={() => onSelect({ kind: 'pack', id: pack.id })}
+                    onStart={onStart}
+                  >
+                    <strong>{pack.name}</strong>
+                    <small>{pack.words.slice(0, 4).map((entry) => entry.word).join(', ')}{pack.words.length > 4 ? '…' : ''}</small>
+                  </TrackCard>
+                )
+              })}
+            </div>
+          </section>
+        ) : null}
+
+        <section className="tier-section" aria-labelledby="choose-level">
           <div className="section-heading">
-            <div><span className="soft-label">FROM YOUR GROWN-UP</span><h2 id="this-week">This week's words</h2></div>
-            <p>Spelling lists typed in for you.</p>
+            <div><span className="soft-label">CHOOSE YOUR PATH</span><h2 id="choose-level">Pick a practice level</h2></div>
+            <p>Start where words feel doable. You can switch anytime.</p>
           </div>
           <div className="tier-grid">
-            {profile.packs.map((pack) => {
-              const counts = masteryCounts(progress, pack.words)
-              return (
-                <TrackCard
-                  key={pack.id}
-                  track={{ kind: 'pack', label: pack.name, color: profile.color, icon: '📝', words: pack.words }}
-                  selected={selection.kind === 'pack' && selection.id === pack.id}
-                  passed={passedCount(progress, pack.words)}
-                  roundLength={Math.min(profile.roundLength || ROUND_LENGTH, pack.words.length)}
-                  // Typing from sound alone is the whole point of a pass-off, so
-                  // a device with no voices does not offer one at all.
-                  passOff={audio ? {
-                    ready: canPassOff(progress, pack.words),
-                    unmet: counts.new,
-                    left: pack.words.length - passedCount(progress, pack.words),
-                    onStart: () => { onSelect({ kind: 'pack', id: pack.id, passOff: true }); onStart() },
-                  } : null}
-                  onSelect={() => onSelect({ kind: 'pack', id: pack.id })}
-                  onStart={onStart}
-                >
-                  <strong>{pack.name}</strong>
-                  <small>{pack.words.slice(0, 4).map((entry) => entry.word).join(', ')}{pack.words.length > 4 ? '…' : ''}</small>
-                </TrackCard>
-              )
-            })}
+            {WORD_TIERS.map((tier) => (
+              <TrackCard
+                key={tier.id}
+                track={tier}
+                selected={selection.kind === 'tier' && selection.id === tier.id}
+                passed={passedCount(progress, tier.words)}
+                roundLength={Math.min(profile.roundLength || ROUND_LENGTH, tier.words.length)}
+                onSelect={() => onSelect({ kind: 'tier', id: tier.id })}
+                onStart={onStart}
+              >
+                <strong>{tier.label}</strong><b>{tier.grades}</b><small>{tier.description}</small>
+              </TrackCard>
+            ))}
           </div>
         </section>
-      ) : null}
-
-      <section className="tier-section" aria-labelledby="choose-level">
-        <div className="section-heading">
-          <div><span className="soft-label">CHOOSE YOUR PATH</span><h2 id="choose-level">Pick a practice level</h2></div>
-          <p>Start where words feel doable. You can switch anytime.</p>
-        </div>
-        <div className="tier-grid">
-          {WORD_TIERS.map((tier) => (
-            <TrackCard
-              key={tier.id}
-              track={tier}
-              selected={selection.kind === 'tier' && selection.id === tier.id}
-              passed={passedCount(progress, tier.words)}
-              roundLength={Math.min(profile.roundLength || ROUND_LENGTH, tier.words.length)}
-              onSelect={() => onSelect({ kind: 'tier', id: tier.id })}
-              onStart={onStart}
-            >
-              <strong>{tier.label}</strong><b>{tier.grades}</b><small>{tier.description}</small>
-            </TrackCard>
-          ))}
-        </div>
-      </section>
+      </div>
 
       <section className="dashboard-grid">
         <div className="progress-card">
@@ -356,6 +380,16 @@ function Home({ profile, selection, source, review, audio, onSelect, onStart, on
       </button>
     </main>
   )
+}
+
+// Moves focus to the first heading inside `root`, made focusable for the
+// purpose but not tabbable, without scrolling: the page has just been put
+// where it should be. Used whenever a screen changes under the player.
+function focusHeading(root) {
+  const heading = root?.querySelector('h1')
+  if (!heading) return
+  if (!heading.hasAttribute('tabindex')) heading.setAttribute('tabindex', '-1')
+  heading.focus({ preventScroll: true })
 }
 
 // The sentence with the word itself picked out, for the introduction card —
@@ -385,10 +419,26 @@ function ListenButton({ word, sentence, audio, voiceUri }) {
   )
 }
 
+// Every question component the trail can show: the original five modes and
+// the pattern exercises. `quiet` marks a mode the app must not read aloud.
+const QUESTIONS = { ...MODE_REGISTRY, ...EXERCISE_REGISTRY }
+
+// Modes where the child produced a spelling rather than picked a whole word,
+// and how to introduce what they produced. Only these get error analysis.
+// Derived from the tutor's list so the two can never disagree about a mode.
+const PRODUCED_LABELS = Object.fromEntries(Object.entries(SPELLING_MODES).map(([mode, how]) => [mode, `You ${how}`]))
+
+// Questions that bring their own context: a fix question shows the sentence
+// with the misspelling in it, and a sort is about several words at once.
+const OWN_SENTENCE = ['fix', 'sort']
+
+// A trail is either built here from a word list (`source.words`) or handed in
+// ready-made (`source.items`): today's quest, a pattern session from the map,
+// or the starting-point check.
 function Game({ source, progress, roundLength, onProgress, onComplete, onExit, onLevelUp, onStarted, audio, voiceUri }) {
   // A review trail takes the words at the front of its list — the ones that
   // need it most — instead of sampling every word the player has ever missed.
-  const [base] = useState(() => buildRound({
+  const [base] = useState(() => source.items || buildRound({
     words: source.priority ? source.words.slice(0, roundLength) : source.words,
     length: roundLength,
     audio,
@@ -401,63 +451,122 @@ function Game({ source, progress, roundLength, onProgress, onComplete, onExit, o
   // under a round in progress — so the trail keeps the name it started with.
   const [label] = useState(source.label)
   const [sourceKind] = useState(source.kind)
+  const [focus] = useState(source.focus || null)
   const [passOff] = useState(Boolean(source.passOff))
   const [retries, setRetries] = useState([])
   const [index, setIndex] = useState(0)
   const [feedback, setFeedback] = useState(null)
-  // Whether the player has tapped through the introduction of a never-met
-  // word. Reset for every question; only questions flagged `meet` use it.
+  // Whether the player has tapped through the pattern's discover card and the
+  // introduction of a never-met word. Reset for every question; only questions
+  // flagged `intro` or `meet` use them.
+  const [introDone, setIntroDone] = useState(false)
   const [met, setMet] = useState(false)
   const xpBefore = useRef(progress.xp)
   const missed = useRef(new Set())
   // First attempts only, in the order they were asked, for the round-up on the
   // Complete screen. A second look is practice and would double-count a word.
   const results = useRef([])
+  // What the session changed, for the quest's end screen: each pattern's first
+  // and latest state, and the review date of every word it scheduled.
+  const skillMoves = useRef({})
+  const schedule = useRef({})
+  // The question last answered. A double tap can land before the feedback
+  // state does, and every answer must be recorded exactly once.
+  const answeredAt = useRef(-1)
   const nextRef = useRef(null)
+  const cardRef = useRef(null)
 
   const items = useMemo(() => [...base, ...retries], [base, retries])
   const item = items[index]
   const inRetry = index >= base.length
   const isLast = index === items.length - 1
+  const mode = QUESTIONS[item.mode] || MODE_REGISTRY.type
+  const quiet = Boolean(mode.quiet)
+  const introducing = Boolean(item.intro) && !introDone && !feedback && Boolean(patternById(item.patternId))
+  const meeting = Boolean(item.meet) && !met && !feedback && !introducing
 
   useEffect(() => {
     if (feedback) nextRef.current?.focus()
   }, [feedback])
 
+  // Every new screen in the trail (a question, the discover card, a meet card)
+  // takes focus to its heading, so a keyboard or switch user starts on the
+  // question rather than back in the header, and a screen reader reads the
+  // heading rather than the whole page. A typing question focuses its own input
+  // first (child effects run before this one), and that is left alone.
+  const screen = `${index}:${introducing ? 'intro' : meeting ? 'meet' : 'question'}`
   useEffect(() => {
-    if (!audio) return undefined
+    if (feedback) return
+    const active = document.activeElement
+    if (active && cardRef.current?.contains(active) && ['INPUT', 'TEXTAREA'].includes(active.tagName)) return
+    focusHeading(cardRef.current)
+  }, [screen])
+
+  // A quiet question (the sort) speaks its own cards; the discover card is
+  // about the pattern, so the word waits until the question is on screen.
+  useEffect(() => {
+    if (!audio || quiet || introducing) return undefined
     const timer = window.setTimeout(() => speak(`${item.word}. ${item.sentence}`, { voiceUri }), 350)
     return () => {
       window.clearTimeout(timer)
       stopSpeaking()
     }
-  }, [item, audio, voiceUri])
+  }, [item, audio, voiceUri, quiet, introducing])
 
   function answer(isCorrect, choice) {
-    if (feedback) return
+    if (feedback || answeredAt.current === index) return
+    answeredAt.current = index
     onStarted()
-    const { progress: awarded, xpEarned } = awardAnswer(progress, item.word, isCorrect, {
-      mode: item.mode,
-      practice: Boolean(item.retry),
-      unknown: choice === UNKNOWN_ANSWER,
-      passOff: Boolean(item.passOff),
-    })
-    const { progress: next, levelUps } = settleLevelUps(progress.xp, awarded)
+    const now = Date.now()
+    const unknown = choice === UNKNOWN_ANSWER
+    // Why a produced spelling was wrong, so the feedback can say something
+    // specific and the tutor can log which grapheme went where.
+    // A tier or list entry for a curriculum word carries no graphemes; the
+    // curriculum's hand alignment gives the analyser the pattern to talk about.
+    const analysis = !isCorrect && !unknown && typeof choice === 'string' && PRODUCED_LABELS[item.mode]
+      ? analyzeAttempt(Array.isArray(item.graphemes) ? item : patternWord(item.word) || item, choice) : null
+    const previousDue = progress.mastered?.[item.word]?.reviewDue || 0
+    const recorded = recordAnswer(progress, item, isCorrect, { choice, now, analysis })
+    const settled = settleLevelUps(progress.xp, recorded.progress)
+    const { levelUps } = settled
+    // The starting-point check is taken once its last answer is in, whether or
+    // not the child taps Finish: leaving on the last feedback screen must not
+    // offer it again with twelve different words.
+    const next = finishesDiagnostic(items, index) ? finishDiagnostic(settled.progress, { now }) : settled.progress
     onProgress(next)
     if (levelUps.length) onLevelUp(levelUps)
-    if (!item.retry) results.current.push({ word: item.word, isCorrect, mode: item.mode })
+    // Attributed by what the tutor credited, so a curriculum word answered in
+    // a tier trail shows up under its pattern too.
+    if (!item.retry) results.current.push({ word: item.word, isCorrect, mode: item.mode, patternId: recorded.skill?.patternId || null })
+    skillMoves.current = trackSkill(skillMoves.current, recorded.skill)
+    if (item.mode !== 'sort' && recorded.nextDue > now) schedule.current[item.word] = recorded.nextDue
 
     // Queue a missed word for one second look later in the trail. Once only —
     // a word the child is stuck on should not trap them in a loop. A pass-off
     // is a test rather than practice, so a missed word simply goes to review
-    // camp instead of coming back easier in the same trail.
-    const queued = !isCorrect && !item.retry && !passOff && !missed.current.has(item.word)
+    // camp instead of coming back easier in the same trail. The starting-point
+    // check is finding out, not teaching, and a sort has already shown where
+    // every card belongs.
+    const queued = !isCorrect && !item.retry && !passOff && !item.diagnostic && item.mode !== 'sort'
+      && !missed.current.has(item.word)
     if (queued) {
       missed.current.add(item.word)
-      setRetries((current) => [...current, makeRetry(item, { audio })])
+      // makeRetry leaves the meet and discover cards behind.
+      const retry = makeRetry(item, { audio })
+      setRetries((current) => [...current, retry])
     }
 
-    setFeedback({ isCorrect, choice, xp: xpEarned, queued })
+    setFeedback({
+      isCorrect,
+      choice,
+      xp: recorded.xpEarned,
+      queued,
+      analysis,
+      // The starting-point check is about finding a place to start, so it
+      // keeps quiet about what each answer changed.
+      skill: item.diagnostic ? null : skillNote(recorded.skill),
+      comesBack: item.retry || item.diagnostic ? null : comesBack(recorded.nextDue, previousDue, now),
+    })
     if (isCorrect && audio) speak('Nice work!', { rate: 0.9, voiceUri })
   }
 
@@ -470,26 +579,40 @@ function Game({ source, progress, roundLength, onProgress, onComplete, onExit, o
         source: label,
         sourceKind,
         passOff,
+        focus,
         results: results.current,
+        skills: Object.values(skillMoves.current),
+        schedule: schedule.current,
+        endedAt: Date.now(),
       })
       return
     }
     setIndex((current) => current + 1)
     setFeedback(null)
+    setIntroDone(false)
     setMet(false)
   }
 
-  const mode = MODE_REGISTRY[item.mode]
   const Question = mode.component
   // A pass-off asks the same typing question, but it is a test of the whole
-  // list rather than a checkpoint inside one, so it says so.
-  const heading = passOff ? { ...mode, eyebrow: 'Pass-off', title: 'Spell it from memory' } : mode
-  const meeting = Boolean(item.meet) && !met && !feedback
+  // list rather than a checkpoint inside one, so it says so. The tutor's flags
+  // name what kind of question this is without changing the mode's own title.
+  const fresh = !item.retry
+  const heading = passOff ? { ...mode, eyebrow: 'Pass-off', title: 'Spell it from memory' }
+    : item.diagnostic ? { ...mode, eyebrow: 'Starting point' }
+    : item.probe && fresh ? { ...mode, eyebrow: 'A new word to try' }
+    : item.review && fresh ? { ...mode, eyebrow: `Review · ${mode.eyebrow}` }
+    : mode
   // What the player actually produced, for the modes where that is a word
   // rather than a pick. Seeing "you typed" next to "the word is" turns a
   // puzzling miss into a visible slip, for the child and for the grown-up.
   const typedWrong = feedback && !feedback.isCorrect && feedback.choice !== UNKNOWN_ANSWER
-    && ['type', 'memory', 'chunks'].includes(item.mode) ? feedback.choice : null
+    && PRODUCED_LABELS[item.mode] ? feedback.choice : null
+  // A word's note is a clue about that word, and often spells it ("the s in
+  // island is silent"), so it only ever appears here: after that word has been
+  // answered and missed. Never before, and never on a sort, which is about
+  // several words at once.
+  const note = feedback && !feedback.isCorrect && item.note && item.mode !== 'sort' ? item.note : null
   const step = inRetry ? index - base.length + 1 : index + 1
   const total = inRetry ? retries.length : base.length
   const filled = (step - 1 + (feedback ? 1 : 0)) / total
@@ -502,14 +625,27 @@ function Game({ source, progress, roundLength, onProgress, onComplete, onExit, o
           <span>{inRetry ? `Second look ${step} of ${total}` : `${step} of ${total}`}</span>
         </div>
       </div>
-      <section className="question-card">
+      <section ref={cardRef} className={`question-card mode-${item.mode}${feedback ? ' is-answered' : ''}`}>
         {inRetry ? (
           <p className="retry-banner">
             <span aria-hidden="true">🔁</span>
             One more look at a word you missed — this one does not change your score.
           </p>
         ) : null}
-        {meeting ? (
+        {introducing ? (
+          <PatternIntroStep
+            item={item}
+            items={base}
+            audio={audio}
+            voiceUri={voiceUri}
+            onReady={() => {
+              setIntroDone(true)
+              // The card showed these words' spellings: typing one of them later
+              // today must not count as remembering it across days.
+              onProgress(markShown(progress, introWords(item.patternId, base).map((entry) => entry.word), Date.now()))
+            }}
+          />
+        ) : meeting ? (
           <>
             <div className="question-heading">
               <span className="mode-icon" aria-hidden="true">👋</span>
@@ -517,7 +653,9 @@ function Game({ source, progress, roundLength, onProgress, onComplete, onExit, o
             </div>
             <ListenButton word={item.word} sentence={item.sentence} audio={audio} voiceUri={voiceUri} />
             <div className="meet-card">
-              <p className="meet-word">{item.word}</p>
+              <p className="meet-word">
+                {hasFocus(item) ? <GraphemeWord graphemes={item.graphemes} focus={item.focus} /> : item.word}
+              </p>
               <p className="meet-sentence"><span>“</span>{highlightWord(item.sentence, item.word)}<span>”</span></p>
               <p className="memory-hint">Look at how it is spelled, then we will try it together.</p>
               <button className="check-button" type="button" onClick={() => setMet(true)}>I&apos;m ready →</button>
@@ -529,38 +667,53 @@ function Game({ source, progress, roundLength, onProgress, onComplete, onExit, o
               <span className="mode-icon" aria-hidden="true">{heading.icon}</span>
               <div><span className="soft-label">{heading.eyebrow}</span><h1>{heading.title}</h1></div>
             </div>
-            <ListenButton word={item.word} sentence={item.sentence} audio={audio} voiceUri={voiceUri} />
-            <p className="sentence"><span>“</span>{blankSentence(item.sentence, item.word)}<span>”</span></p>
+            {quiet ? null : <ListenButton word={item.word} sentence={item.sentence} audio={audio} voiceUri={voiceUri} />}
+            {OWN_SENTENCE.includes(item.mode) ? null : (
+              <p className="sentence"><span>“</span>{blankSentence(item.sentence, item.word)}<span>”</span></p>
+            )}
             <div className="question-area">
-              <Question key={index} item={item} onAnswer={answer} feedback={feedback} />
+              <Question key={index} item={item} onAnswer={answer} feedback={feedback} audio={audio} voiceUri={voiceUri} />
             </div>
           </>
         )}
         {/* No way out of a pass-off: it only means something if every word was
-            actually attempted. */}
-        {feedback || passOff || meeting ? null : (
+            actually attempted. A sort already shows where each card belongs. */}
+        {feedback || passOff || meeting || introducing || item.mode === 'sort' ? null : (
           <button className="unsure-button" type="button" onClick={() => answer(false, UNKNOWN_ANSWER)}>
             I don&apos;t know this one — show me
           </button>
         )}
         {feedback ? (
           <div className={`feedback ${feedback.isCorrect ? 'correct' : 'try-again'}`} role="status">
-            <span className="feedback-icon">{feedback.isCorrect ? '✓' : '↗'}</span>
+            <span className="feedback-icon" aria-hidden="true">{feedback.isCorrect ? '✓' : '↗'}</span>
             <div>
               <b>
-                {feedback.isCorrect ? 'You found it!'
-                  : feedback.choice === UNKNOWN_ANSWER ? 'Good asking — here it is.'
-                  : 'Good try — now you know it.'}
+                {feedbackLead({
+                  mode: item.mode,
+                  isCorrect: feedback.isCorrect,
+                  unknown: feedback.choice === UNKNOWN_ANSWER,
+                  analysis: feedback.analysis,
+                })}
               </b>
-              <p className="answer-line">
-                <span>The word is</span>
-                <strong>{item.word}</strong>
-                {audio ? <button type="button" onClick={() => speak(item.word, { voiceUri })}>Hear it again</button> : null}
-              </p>
+              {item.mode === 'sort' ? null : (
+                <p className="answer-line">
+                  <span>The word is</span>
+                  <strong>{hasFocus(item) ? <GraphemeWord graphemes={item.graphemes} focus={item.focus} /> : item.word}</strong>
+                  {audio ? <button type="button" onClick={() => speak(item.word, { voiceUri })}>Hear it again</button> : null}
+                </p>
+              )}
               {typedWrong ? (
-                <p className="answer-line typed-line"><span>You typed</span><strong>{typedWrong}</strong></p>
+                <p className="answer-line typed-line"><span>{PRODUCED_LABELS[item.mode]}</span><strong>{typedWrong}</strong></p>
               ) : null}
+              {feedback.analysis?.message ? <p className="analysis-line">{feedback.analysis.message}</p> : null}
+              {note ? <p className="analysis-line note-line"><span aria-hidden="true">💡 </span>{note}</p> : null}
               {feedback.queued ? <small className="queued-note">We will come back to this one before the trail ends.</small> : null}
+              {feedback.skill || feedback.comesBack ? (
+                <small className="progress-note">
+                  {feedback.skill ? <><i aria-hidden="true">✦ </i>{feedback.skill} </> : null}
+                  {feedback.comesBack ? `${feedback.comesBack}${feedback.isCorrect ? '' : ' for review'}.` : null}
+                </small>
+              ) : null}
             </div>
             {feedback.xp ? <div className="xp-pop">+{feedback.xp} XP</div> : null}
             <button className="next-button" type="button" ref={nextRef} onClick={next}>{isLast ? 'Finish trail' : 'Next word'} →</button>
@@ -989,6 +1142,14 @@ function Privacy({ onBack }) {
           in this browser only. They are not sent anywhere. Clearing your browser data removes them.
         </p>
         <p>
+          To choose what to practice next, Spell Trail also keeps a record of each player&apos;s recent
+          answers — up to the last 400 — on this device. For a word that was spelled wrong, the record
+          includes exactly what was typed, so the app can tell <i>brite</i> from <i>bright</i> and
+          know which letters to work on. It also notes which spelling patterns each player has
+          practiced and when each word is due to come back for review. Like everything else here, it
+          stays in this browser unless you make a backup.
+        </p>
+        <p>
           Use a first name or a nickname. Spell Trail never asks for a surname, a birthday, a school,
           an email address, or a password, and there is nowhere to enter one.
         </p>
@@ -996,8 +1157,9 @@ function Privacy({ onBack }) {
         <h2>If you make a backup</h2>
         <p>
           Backing up is the only thing that sends data off your device, and only when you tap the
-          button. It uploads your players — their names, progress, and word lists — and stores them
-          against a random code on Cloudflare, which hosts this app.
+          button. It uploads your players — their names, progress, word lists, and the record of
+          recent answers, including what was typed — and stores them against a random code on
+          Cloudflare, which hosts this app.
         </p>
         <p>
           The code is the only key. There is no account attached to it, so we cannot tell you who a
@@ -1024,8 +1186,9 @@ function Privacy({ onBack }) {
         </p>
         <p>
           What it records is the kind of thing a web server writes down anyway: a page address, a
-          rough country, a browser type. It never sees a player name, a score, or a spelling list —
-          those live on your device and are only ever sent if you make a backup.
+          rough country, a browser type. It never sees a player name, a score, a spelling list, or
+          anything a player typed — those live on your device and are only ever sent if you make a
+          backup.
         </p>
 
         <h2>What we do not do</h2>
@@ -1049,7 +1212,7 @@ function Privacy({ onBack }) {
           Email <a href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>. This page will
           be dated and updated if any of the above changes.
         </p>
-        <p className="prose-note">Last updated 17 August 2026.</p>
+        <p className="prose-note">Last updated 1 December 2026.</p>
       </section>
     </main>
   )
@@ -1348,9 +1511,81 @@ function PrintSheets({ profile, initial, onBack }) {
   )
 }
 
+// A word noticed in a book, added in one step to the player's "Book words"
+// list. What the app noticed in it is shown straight away, because that is the
+// part that tells a parent why the word was worth adding.
+function BookWordAdd({ onAdd }) {
+  const [text, setText] = useState('')
+  const [result, setResult] = useState(null)
+  const notice = useMemo(
+    () => (result && ['added', 'duplicate'].includes(result.status) ? noticeWord(result.word) : null),
+    [result],
+  )
+  // Every refusal says what was wrong; nothing is added for any of them.
+  const problems = {
+    empty: 'Type a word first.',
+    many: 'That looks like more than one word. Add one at a time, or use the list form below for several.',
+    invalid: 'Use letters only. An apostrophe or a hyphen is fine inside a word, as in don\'t or well-known.',
+    short: 'That is a single letter. Type the whole word.',
+    long: `That is longer than ${MAX_WORD_LENGTH} letters. Check the spelling, or add a shorter word.`,
+    novowel: 'That has no vowel (a, e, i, o, u or y), so it does not look like a word. Check the spelling.',
+    full: `${BOOK_LIST_NAME} already has ${MAX_PACK_WORDS} words. Delete or edit some to make room.`,
+  }
+  const problem = result ? problems[result.status] || null : null
+  function submit(event) {
+    event.preventDefault()
+    const outcome = onAdd(text)
+    // A fresh key each time, so the same refusal twice is still re-announced.
+    setResult({ ...outcome, key: Date.now() })
+    if (['added', 'duplicate'].includes(outcome.status)) setText('')
+  }
+  return (
+    <section className="family-card" aria-labelledby="book-words">
+      <h2 id="book-words">Words from reading</h2>
+      <p className="field-help">
+        Spotted a word in a book? Add it here and it comes back in practice, in a list called
+        &ldquo;{BOOK_LIST_NAME}&rdquo;.
+      </p>
+      <form className="book-form" onSubmit={submit}>
+        <label htmlFor="book-word">A word from a book</label>
+        <div className="book-row">
+          <input
+            id="book-word"
+            name="book-word"
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck="false"
+            value={text}
+            onChange={(event) => setText(event.target.value)}
+            placeholder="delight"
+            aria-describedby={problem ? 'book-word-help book-word-problem' : 'book-word-help'}
+            aria-invalid={problem ? 'true' : undefined}
+          />
+          <button className="check-button" type="submit">Add word</button>
+        </div>
+        <p className="field-help" id="book-word-help">
+          Or <code>word: sentence</code> to use the sentence from the book.
+        </p>
+      </form>
+      <div className="book-result" aria-live="polite">
+        {problem ? <p className="book-problem" id="book-word-problem" key={result.key}>{problem}</p> : null}
+        {result?.status === 'added' ? <p className="book-ok"><b>Added {result.word}</b> to {BOOK_LIST_NAME}.</p> : null}
+        {result?.status === 'duplicate' ? <p className="book-ok"><b>{result.word}</b> is already in {BOOK_LIST_NAME}.</p> : null}
+        {notice ? (
+          <div className="book-notice">
+            <GraphemeWord graphemes={notice.graphemes} focus={notice.notes[0]?.index} className="book-word" />
+            {notice.notes.map((note) => <p key={note.patternId}>{note.text}.</p>)}
+            {notice.curriculum ? <p>{notice.word} is part of the pattern trail too.</p> : null}
+          </div>
+        ) : null}
+      </div>
+    </section>
+  )
+}
+
 function Family({
   store, profile, audio, onBack, onSwitch, onAddProfile, onRemoveProfile, onRename, onPickAvatar,
-  onAddPack, onRemovePack, onSavePack, onResetProfile, onRoundLength, onVoice, onRestoreStore, onShowPrivacy, onDraftChange, onMarkWritten, onPrint,
+  onAddPack, onRemovePack, onSavePack, onResetProfile, onRoundLength, onVoice, onRestoreStore, onShowPrivacy, onDraftChange, onMarkWritten, onPrint, onReport, onAddBookWord,
 }) {
   const [newName, setNewName] = useState('')
   const [editingId, setEditingId] = useState(null)
@@ -1406,6 +1641,13 @@ function Family({
         ) : <p className="field-help">That is the maximum of {MAX_PROFILES} players.</p>}
       </section>
 
+      <BookWordAdd onAdd={(text) => {
+        const outcome = onAddBookWord(text)
+        // A list open in the editor would otherwise be saved over the new word.
+        if (outcome.status === 'added') setEditingPack((current) => (current === outcome.packId ? null : current))
+        return outcome
+      }} />
+
       <section className="family-card">
         <h2>{profile.name}'s spelling lists</h2>
         <p className="field-help">Type in the words from school. They become full trails with listening, building, and typing.</p>
@@ -1413,23 +1655,27 @@ function Family({
           <ul className="pack-list">
             {profile.packs.map((pack) => (
               <li key={pack.id}>
-                <div>
-                  <b>{pack.name}</b>
+                {/* Two lines on any width: the list and its words, then its
+                    actions in one row, so a long name never scatters them. */}
+                <div className="pack-row-text">
+                  <b>{pack.name} <span className="pack-count">· {pack.words.length} word{pack.words.length === 1 ? '' : 's'}</span></b>
                   <small>{pack.words.map((entry) => entry.word).join(', ')}</small>
                 </div>
-                <button
-                  className="tiny-button"
-                  type="button"
-                  aria-expanded={testingPack === pack.id}
-                  onClick={() => setTestingPack(testingPack === pack.id ? null : pack.id)}
-                >
-                  {testingPack === pack.id ? 'Close test' : 'Written test'}
-                </button>
-                <button className="tiny-button" type="button" onClick={() => onPrint({ kind: 'pack', id: pack.id })}>Print</button>
-                <button className="tiny-button" type="button" onClick={() => setEditingPack(editingPack === pack.id ? null : pack.id)}>
-                  {editingPack === pack.id ? 'Close' : 'Edit'}
-                </button>
-                <ConfirmButton className="tiny-button" label="Delete" confirmLabel="Tap again to delete" onConfirm={() => onRemovePack(pack.id)} />
+                <div className="pack-row-actions" role="group" aria-label={`${pack.name}: actions`}>
+                  <button
+                    className="tiny-button"
+                    type="button"
+                    aria-expanded={testingPack === pack.id}
+                    onClick={() => setTestingPack(testingPack === pack.id ? null : pack.id)}
+                  >
+                    {testingPack === pack.id ? 'Close test' : 'Written test'}
+                  </button>
+                  <button className="tiny-button" type="button" onClick={() => onPrint({ kind: 'pack', id: pack.id })}>Print</button>
+                  <button className="tiny-button" type="button" onClick={() => setEditingPack(editingPack === pack.id ? null : pack.id)}>
+                    {editingPack === pack.id ? 'Close' : 'Edit'}
+                  </button>
+                  <ConfirmButton className="tiny-button" label="Delete" confirmLabel="Tap again to delete" onConfirm={() => onRemovePack(pack.id)} />
+                </div>
                 {testingPack === pack.id ? (
                   <WrittenTest pack={pack} progress={profile.progress} onMarkWritten={onMarkWritten} />
                 ) : null}
@@ -1445,6 +1691,15 @@ function Family({
           onCancel={() => setEditingPack(null)}
           onDirtyChange={onDraftChange}
         />
+      </section>
+
+      <section className="family-card">
+        <h2>Progress report</h2>
+        <p className="field-help">
+          What {profile.name} has practiced, which words stuck, and what to try next. A record of
+          practice, which you can print.
+        </p>
+        <button className="quiet-button" type="button" onClick={onReport}>Open the progress report</button>
       </section>
 
       <section className="family-card">
@@ -1485,20 +1740,51 @@ export default function App() {
   // Which list the print screen opens on: the one whose Print button was tapped,
   // else whatever is selected on the trail map.
   const [printFrom, setPrintFrom] = useState(null)
+  // A ready-made trail — today's quest, a pattern from the map, or the
+  // starting-point check — while one is being played. Null for an ordinary
+  // trail, which the game builds from `source` itself.
+  const [run, setRun] = useState(null)
+  // A short message for something that could not be started, shown until it
+  // is dismissed or the view changes.
+  const [notice, setNotice] = useState(null)
   const viewRef = useRef(view)
   const gameStartedRef = useRef(gameStarted)
   const unsavedPackRef = useRef(hasUnsavedPack)
   const audio = useAudioAvailable()
 
   const profile = activeProfile(store)
-  const review = useMemo(() => reviewWords(profile.progress, knownWords(profile)), [profile])
+  const known = useMemo(() => knownWords(profile.packs), [profile.packs])
+  const review = useMemo(() => reviewWords(profile.progress, known), [profile.progress, known])
   const source = useMemo(() => resolveSource(selection, profile, review), [selection, profile, review])
+  // Today's quest is worked out where it is offered — the trail map and the
+  // end of a trail — and the same one is started, so what the card promised
+  // is what gets played. Not during a trail: progress changes on every answer.
+  const mission = useMemo(
+    () => (['home', 'complete'].includes(view) ? buildMission(profile.progress, { audio, pool: known }) : null),
+    [view, profile.progress, audio, known],
+  )
+  const diagnosticCount = useMemo(
+    () => (view === 'home' && audio && needsDiagnostic(profile.progress) ? buildDiagnostic(profile.progress, { audio }).length : 0),
+    [view, profile.progress, audio],
+  )
   viewRef.current = view
   gameStartedRef.current = gameStarted
   unsavedPackRef.current = hasUnsavedPack
 
   useEffect(() => { setSaveFailed(!saveStore(store)) }, [store])
   useEffect(() => { window.scrollTo({ top: 0, behavior: 'instant' }) }, [view])
+  useEffect(() => { setNotice(null) }, [view])
+  // A new view takes focus to its heading, as a page load would put a screen
+  // reader at the top; not on first load, and not for a trail, whose Game moves
+  // focus itself for every question.
+  // Compared with the view last focused rather than a first-run flag, so a
+  // re-run of the effect (React's development double run) moves nothing.
+  const focusedView = useRef(view)
+  useEffect(() => {
+    if (focusedView.current === view) return
+    focusedView.current = view
+    if (view !== 'game') focusHeading(document.getElementById('main-content'))
+  }, [view])
   useEffect(() => stopSpeaking, [])
   useEffect(() => {
     window.history.replaceState({ spellTrailView: view }, '', urlForView(view))
@@ -1554,7 +1840,10 @@ export default function App() {
 
   function completeRound(roundSummary) {
     const before = new Set(profile.progress.badges)
-    const finished = finishSession(profile.progress)
+    const session = finishSession(profile.progress)
+    // Finishing the starting-point check is what stops it being offered again;
+    // leaving half way leaves it on offer.
+    const finished = roundSummary.sourceKind === 'diagnostic' ? finishDiagnostic(session) : session
     // The end-of-trail bonus can be the thing that tips a player over.
     const { progress: settled, levelUps } = settleLevelUps(profile.progress.xp, finished)
     setProgress(settled)
@@ -1562,6 +1851,51 @@ export default function App() {
     setSummary(roundSummary)
     navigate('complete', { force: true, replace: true })
     if (levelUps.length) setLevelUps(levelUps)
+  }
+
+  // An empty session is never started, and never silently: whoever tapped
+  // the button is told why nothing happened.
+  function startRun(next, emptyMessage) {
+    if (!next.items.length) {
+      setNotice(emptyMessage || 'There is nothing to practice here right now.')
+      return
+    }
+    setNotice(null)
+    setRun(next)
+    setGameStarted(false)
+    navigate('game', { force: true })
+  }
+
+  function startQuest() {
+    if (!mission?.items.length) return
+    startRun({ kind: 'quest', id: 'quest', label: 'Today\'s quest', items: mission.items, focus: mission.focus })
+  }
+
+  function practicePattern(patternId) {
+    const built = buildMission(profile.progress, { audio, pool: known, patternId })
+    startRun(
+      { kind: 'quest', id: patternId, label: describePattern(patternId), items: built.items, focus: built.focus },
+      `There is nothing to practice for ${patternTitle(patternId) || 'that pattern'} on this device right now. Today's quest or a trail will have something.`,
+    )
+  }
+
+  // The report is not a view that keeps a quest ready, so build one on the spot.
+  function startQuestFromReport() {
+    const built = buildMission(profile.progress, { audio, pool: known })
+    startRun(
+      { kind: 'quest', id: 'quest', label: 'Today\'s quest', items: built.items, focus: built.focus },
+      'Nothing is waiting for a quest right now: the words practiced so far are resting until they are due. A pattern or a trail can still be practiced.',
+    )
+  }
+
+  function startDiagnostic() {
+    startRun({ kind: 'diagnostic', id: 'diagnostic', label: 'Starting point', items: buildDiagnostic(profile.progress, { audio }) })
+  }
+
+  function startTrail() {
+    setRun(null)
+    setGameStarted(false)
+    navigate('game', { force: true })
   }
 
   function leaveGame(nextView) {
@@ -1585,7 +1919,7 @@ export default function App() {
   }
 
   return (
-    <div className="app">
+    <div className={`app view-${view}`}>
       <a className="skip-link" href="#main-content">Skip to main content</a>
       <Header
         profile={profile}
@@ -1596,18 +1930,23 @@ export default function App() {
         <Home
           profile={profile}
           selection={selection}
-          source={source}
           review={review}
           audio={audio}
+          mission={mission}
+          diagnosticCount={diagnosticCount}
           onSelect={selectTrack}
-          onStart={() => { setGameStarted(false); navigate('game', { force: true }) }}
+          onStart={startTrail}
+          onStartQuest={startQuest}
+          onStartDiagnostic={startDiagnostic}
+          onSkipDiagnostic={() => setProgress(finishDiagnostic(profile.progress))}
+          onPracticePattern={practicePattern}
           onShowRewards={() => navigate('rewards')}
           onShowFamily={() => navigate('family')}
         />
       ) : null}
       {view === 'game' ? (
         <Game
-          source={source}
+          source={run || source}
           progress={profile.progress}
           roundLength={profile.roundLength || ROUND_LENGTH}
           onProgress={setProgress}
@@ -1619,8 +1958,21 @@ export default function App() {
           voiceUri={store.settings?.voiceUri || null}
         />
       ) : null}
-      {view === 'complete' && summary ? (
-        <Complete summary={summary} progress={profile.progress} newBadges={newBadges} canReplay={summary.sourceKind !== 'review' || review.length > 0} onHome={() => navigate('home')} onReplay={() => { setGameStarted(false); navigate('game', { force: true }) }} />
+      {view === 'complete' && summary && summary.sourceKind === 'quest' ? (
+        <QuestComplete
+          summary={summary}
+          progress={profile.progress}
+          newBadges={newBadges}
+          nextMission={mission}
+          onKeepGoing={startQuest}
+          onHome={() => navigate('home')}
+        />
+      ) : null}
+      {view === 'complete' && summary && summary.sourceKind === 'diagnostic' ? (
+        <DiagnosticComplete summary={summary} nextMission={mission} onStartQuest={startQuest} onHome={() => navigate('home')} />
+      ) : null}
+      {view === 'complete' && summary && !['quest', 'diagnostic'].includes(summary.sourceKind) ? (
+        <Complete summary={summary} progress={profile.progress} newBadges={newBadges} canReplay={summary.sourceKind !== 'review' || review.length > 0} onHome={() => navigate('home')} onReplay={startTrail} />
       ) : null}
       {view === 'privacy' ? <Privacy onBack={() => navigate('home')} /> : null}
       {view === 'rewards' ? (
@@ -1649,7 +2001,7 @@ export default function App() {
               ? defaultSelection({ ...profile, packs: profile.packs.filter((pack) => pack.id !== id) }, DEFAULT_TIER_ID)
               : current))
           }}
-          onResetProfile={() => setStore((current) => updateProfile(current, current.activeId, (entry) => ({ ...entry, progress: newProgress() })))}
+          onResetProfile={() => setStore((current) => updateProfile(current, current.activeId, (entry) => ({ ...entry, progress: freshProgress() })))}
           onSavePack={(id, name, words) => setStore((current) => updatePack(current, current.activeId, id, { name: name.trim().slice(0, 40) || 'This week', words }))}
           onRoundLength={(length) => setStore((current) => setRoundLength(current, current.activeId, length))}
           onVoice={(uri) => setStore((current) => setVoice(current, uri))}
@@ -1664,14 +2016,37 @@ export default function App() {
           onDraftChange={setHasUnsavedPack}
           onMarkWritten={(word, passed) => setStore((current) => updateProfile(current, current.activeId, (entry) => ({
             ...entry,
-            progress: markWritten(entry.progress, word, passed),
+            progress: recordWritten(entry.progress, word, passed),
           })))}
           onPrint={(from) => { setPrintFrom(from); navigate('print') }}
+          onReport={() => navigate('report')}
+          onAddBookWord={(text) => {
+            const outcome = addBookWord(profile.packs, text)
+            if (outcome.packs) setStore((current) => updateProfile(current, current.activeId, (entry) => ({ ...entry, packs: outcome.packs })))
+            return outcome
+          }}
+        />
+      ) : null}
+      {view === 'report' ? (
+        <Report
+          profile={profile}
+          pool={known}
+          onBack={() => navigate('family')}
+          onPracticePattern={practicePattern}
+          onStartQuest={startQuestFromReport}
         />
       ) : null}
       {view === 'print' ? (
         <PrintSheets profile={profile} initial={printFrom || selection} onBack={() => navigate('family')} />
       ) : null}
+      <div className="app-notice-region" role="status" aria-live="polite">
+        {notice ? (
+          <div className="app-notice">
+            <p>{notice}</p>
+            <button className="tiny-button" type="button" onClick={() => setNotice(null)}>OK</button>
+          </div>
+        ) : null}
+      </div>
       {levelUps.length ? <LevelUpModal levelUps={levelUps} onClose={() => setLevelUps([])} /> : null}
       {/* The trail screen has to fit a phone without scrolling, so the footer
           steps out of the way while a round is being played. */}

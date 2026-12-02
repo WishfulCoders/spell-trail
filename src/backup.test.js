@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { deleteBackup, isValidCode, loadBackup, normalizeCode, packStore, saveBackup, unpackStore } from './backup.js'
-import { makeCode } from '../worker/index.js'
-import { addProfile, emptyStore } from './profiles.js'
+import worker, { MAX_PAYLOAD_BYTES, makeCode, payloadBytes } from '../worker/index.js'
+import { MAX_PROFILES, addProfile, emptyStore, freshProgress } from './profiles.js'
+import { MAX_ATTEMPTS, recordAnswer } from './tutor.js'
+import { analyzeAttempt } from './analysis.js'
+import { PATTERN_WORDS } from './curriculum/index.js'
+import { WORD_TIERS } from './words.js'
 import { clampRoundLength, ROUND_LENGTH, ROUND_LENGTH_OPTIONS } from './game.js'
 
 function jsonResponse(body, status = 200) {
@@ -131,5 +135,71 @@ describe('session length', () => {
 
   it('falls back to the default for junk', () => {
     for (const junk of [null, undefined, 'eight', NaN]) expect(clampRoundLength(junk)).toBe(ROUND_LENGTH)
+  })
+})
+
+describe('backup size', () => {
+  // Six players who have each met every built-in word and filled the attempt
+  // log: the heaviest store the app makes without typed-in lists.
+  function heavyStore() {
+    const words = [...PATTERN_WORDS, ...WORD_TIERS.flatMap((tier) => tier.words)]
+    let store = emptyStore()
+    for (let index = 1; index < MAX_PROFILES; index += 1) store = addProfile(store, `Player ${index}`)
+    let progress = freshProgress()
+    let now = Date.UTC(2026, 0, 1)
+    for (const entry of words) {
+      now += 60_000
+      progress = recordAnswer(progress, { ...entry, mode: 'type' }, false, { now, choice: `${entry.word}x`, analysis: analyzeAttempt(entry, `${entry.word}x`) }).progress
+    }
+    return { ...store, profiles: store.profiles.map((profile) => ({ ...profile, progress })) }
+  }
+
+  it('fits six full players under the cap, with room for their lists', () => {
+    const store = heavyStore()
+    expect(store.profiles[0].progress.attempts).toHaveLength(MAX_ATTEMPTS)
+    const bytes = payloadBytes(packStore(store))
+    expect(bytes).toBeGreaterThan(256 * 1024)
+    expect(bytes).toBeLessThan(MAX_PAYLOAD_BYTES * 0.5)
+  })
+
+  it('refuses an oversized backup on the device without calling the service', async () => {
+    let called = false
+    const fetcher = async () => { called = true; return jsonResponse({ code: 'a-b-c-0001' }) }
+    const store = { ...emptyStore(), profiles: emptyStore().profiles.map((profile) => ({ ...profile, name: 'x'.repeat(MAX_PAYLOAD_BYTES) })) }
+    await expect(saveBackup(store, null, fetcher)).rejects.toThrow(/too big/)
+    expect(called).toBe(false)
+  })
+
+  it('has the server refuse an oversized payload, counting bytes not characters', async () => {
+    const puts = []
+    const env = { BACKUPS: { get: async () => null, put: async (key) => { puts.push(key) } } }
+    const post = (payload) => worker.fetch(new Request('https://spelltrail.test/api/backup', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ payload }),
+    }), env)
+    // Under the cap in characters, over it in bytes.
+    const emoji = '🦊'.repeat(MAX_PAYLOAD_BYTES / 2 - 8)
+    expect(emoji.length).toBeLessThan(MAX_PAYLOAD_BYTES)
+    expect((await post(emoji)).status).toBe(413)
+    expect((await post('{"profiles":[]}')).status).toBe(200)
+    expect(puts).toHaveLength(1)
+  })
+
+  it('turns away an upload that declares itself oversized without reading it', async () => {
+    let read = false
+    const request = {
+      method: 'POST',
+      url: 'https://spelltrail.test/api/backup',
+      headers: new Headers({ 'content-length': String(MAX_PAYLOAD_BYTES * 2 + 1) }),
+      json: async () => { read = true; return { payload: 'x' } },
+    }
+    const response = await worker.fetch(request, { BACKUPS: { get: async () => null, put: async () => {} } })
+    expect(response.status).toBe(413)
+    expect(read).toBe(false)
+  })
+
+  it('says the service could not save, rather than blaming the connection, when the store rejects a write', async () => {
+    const env = { BACKUPS: { get: async () => null, put: async () => { throw new Error('KV quota exceeded') } } }
+    const fetcher = (path, init) => worker.fetch(new Request(`https://spelltrail.test${path}`, init), env)
+    await expect(saveBackup(emptyStore(), null, fetcher)).rejects.toThrow(/could not save this right now/)
   })
 })

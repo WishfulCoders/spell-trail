@@ -3,6 +3,8 @@
 // misspellings for listen-and-spot, and a sentence to read it in.
 import { generateDecoys } from './game.js'
 import { WORD_TIERS } from './words.js'
+import { detectPatterns } from './analysis.js'
+import { patternWord } from './curriculum/index.js'
 
 // A parent's list often repeats words the tiers already carry, hand-written
 // sentence and decoys included. Progress is keyed by the word itself, so a
@@ -133,6 +135,19 @@ function misspellings(word) {
   return out
 }
 
+// Which pattern a typed-in word counts toward. A curriculum word says so
+// itself; any other word takes the first pattern the analyser is confident
+// of. A guess is worse than no tag: it files the word's evidence and misses
+// under a pattern the word does not have (have is not a long a word).
+// Only the tag is kept — never graphemes, focus or options — because the
+// automatic segmentation is best-effort and must not drive the tile exercises.
+function patternTag(word) {
+  const authored = patternWord(word)
+  if (authored) return { patternId: authored.patternId, familyId: authored.familyId }
+  const found = detectPatterns(word).find((match) => match.confident)
+  return found ? { patternId: found.patternId, familyId: found.familyId } : {}
+}
+
 export function buildWordEntry(raw, sentence = '') {
   const word = cleanWord(raw)
   if (!word) return null
@@ -141,7 +156,7 @@ export function buildWordEntry(raw, sentence = '') {
   // Prefer the curated entry: authored decoys beat generated ones, and the
   // parent's own sentence still wins if they gave one.
   const curated = CURATED.get(word)
-  if (curated) return { ...curated, sentence: usable ? text : curated.sentence }
+  if (curated) return { ...curated, sentence: usable ? text : curated.sentence, ...(patternWord(word) ? patternTag(word) : {}) }
   const chunks = syllabify(word)
   const distractors = misspellings(word).slice(0, 2)
   // The sentence has to contain the word, or the blanked prompt shows nothing.
@@ -153,6 +168,7 @@ export function buildWordEntry(raw, sentence = '') {
     distractors,
     blank: { at, options: generateDecoys(chunks[at]).slice(0, 2) },
     custom: true,
+    ...patternTag(word),
   }
 }
 

@@ -104,6 +104,9 @@
         "Paste in this week's spelling list from school",
         "Printable practice sheets, written tests, and word lists",
         "Five question modes, from listen-and-spot to typing from memory",
+        "A daily quest that teaches spelling patterns: which letters spell which sound",
+        "Specific feedback when a spelling is wrong, with no AI and no network",
+        "A grown-up progress report with spaced review of words that were missed",
         "Missed words return until answered cleanly twice",
         "Up to six players on one device",
         "No account, no ads, no trackers",
@@ -159,6 +162,16 @@
           "@type": "Question",
           "name": "Can I use my child's school spelling list?",
           "acceptedAnswer": { "@type": "Answer", "text": "Yes. Paste this week's words in, one per line or comma-separated. Spell Trail breaks each word into syllables and writes plausible misspellings for it, so a plain list plays every question mode." }
+        },
+        {
+          "@type": "Question",
+          "name": "Does Spell Trail teach spelling patterns or only practise word lists?",
+          "acceptedAnswer": { "@type": "Answer", "text": "It does both. Besides word lists, a short daily quest teaches one spelling pattern at a time, such as the different ways to spell the long i sound, using sound boxes, sorting, and spotting a misspelling. A word is only counted as spelled when the child types it from the spoken word alone, and it comes back after a day, a few days, and later to check it has stuck." }
+        },
+        {
+          "@type": "Question",
+          "name": "What does the progress report show?",
+          "acceptedAnswer": { "@type": "Answer", "text": "A grown-up can open a report under Players & word lists. It shows how often words were typed correctly from sound alone, whether they were still right when they came back later, and which letter mix-ups happen most. It is a record of practice, not an assessment, and it does not diagnose anything. It stays on the device unless you make a backup." }
         },
         {
           "@type": "Question",
@@ -559,6 +572,53 @@ footer { border-top: 1px solid var(--line); }
     </div>
   </section>
 
+  <!-- ---------- patterns ---------- -->
+  <section class="section" id="patterns" style="padding-top:0">
+    <div class="wrap">
+      <div class="section-head">
+        <span class="eyebrow">Spelling patterns</span>
+        <h2>Which letters spell which sound.</h2>
+        <p>
+          Beyond word lists, a short daily quest teaches one pattern at a time: igh, i_e or
+          y for the long i sound, when to double a letter before an ending, the odd part
+          of a tricky word. It is built from 520 hand-aligned words in 52 patterns.
+        </p>
+      </div>
+      <div class="grownup">
+        <div>
+          <h3>Teach, then check</h3>
+          <p>
+            A quest starts with a few words to review, then introduces or practises one
+            pattern with sound boxes, sorting, and spot-the-misspelling. A word counts as
+            spelled only when it is typed from the spoken word alone.
+          </p>
+        </div>
+        <div>
+          <h3>Specific feedback</h3>
+          <p>
+            A wrong answer gets a sentence about what happened, for example that the spelling
+            typed sounds right but this word uses igh. It is rule-based and runs on the
+            device: no AI, no network.
+          </p>
+        </div>
+        <div>
+          <h3>It comes back</h3>
+          <p>
+            Typed words return after a day, a few days, a week, and later, so a pattern is
+            only called remembered when it held up after a gap and in words never practised.
+          </p>
+        </div>
+        <div>
+          <h3>A report for grown-ups</h3>
+          <p>
+            Typed accuracy, whether words stuck, and the most common mix-ups, kept on the
+            device. It is a record of practice, not a test or a diagnosis.
+          </p>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <!-- ---------- review camp ---------- -->
   <section class="section band on-dark">
     <div class="wrap band-grid">
@@ -627,6 +687,10 @@ footer { border-top: 1px solid var(--line); }
         <div class="pill">
           <span aria-hidden="true">💾</span>
           <span><b>Backup is opt-in</b><small>A grown-up asks for it and gets a code like <code>otter-sequoia-thicket-3341</code>. That code is the only key — and the app says so plainly.</small></span>
+        </div>
+        <div class="pill">
+          <span aria-hidden="true">📝</span>
+          <span><b>Answers stay on the device</b><small>The app keeps a short record of recent answers, including what was typed, so it can give feedback and a report. It is only sent if a grown-up makes a backup.</small></span>
         </div>
         <div class="pill">
           <span aria-hidden="true">🗑️</span>
@@ -713,6 +777,14 @@ footer { border-top: 1px solid var(--line); }
         <div>
           <h3>Can I use my child's school spelling list?</h3>
           <p>Yes. Paste this week's words in, one per line or comma-separated. Spell Trail breaks each word into syllables and writes plausible misspellings for it, so a plain list plays every question mode.</p>
+        </div>
+        <div>
+          <h3>Does Spell Trail teach spelling patterns or only practise word lists?</h3>
+          <p>It does both. Besides word lists, a short daily quest teaches one spelling pattern at a time, such as the different ways to spell the long i sound, using sound boxes, sorting, and spotting a misspelling. A word is only counted as spelled when the child types it from the spoken word alone, and it comes back after a day, a few days, and later to check it has stuck.</p>
+        </div>
+        <div>
+          <h3>What does the progress report show?</h3>
+          <p>A grown-up can open a report under Players &amp; word lists. It shows how often words were typed correctly from sound alone, whether they were still right when they came back later, and which letter mix-ups happen most. It is a record of practice, not an assessment, and it does not diagnose anything. It stays on the device unless you make a backup.</p>
         </div>
         <div>
           <h3>Can I print the words?</h3>

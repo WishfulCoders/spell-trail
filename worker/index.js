@@ -21,8 +21,20 @@ const WORDS = [
   'timber', 'topaz', 'trail', 'tundra', 'valley', 'willow', 'yarrow', 'zenith',
 ]
 
-const MAX_PAYLOAD_BYTES = 256 * 1024
+// Sized from the largest store the app can realistically produce, not from a
+// round number. Each player can carry up to 400 attempt records (about 60 KB)
+// on top of a stat for every word they have met (about 200 bytes a word, and
+// there are some 900 built-in words) and their typed-in lists. Six players who
+// have met every built-in word and typed in a school year of lists come to
+// about 3.2 MB of JSON, so 4 MiB holds that with room to spare. KV allows 25 MiB.
+export const MAX_PAYLOAD_BYTES = 4 * 1024 * 1024
 const TTL_SECONDS = 60 * 60 * 24 * 365 * 2
+
+// Bytes, not string length: a name with an emoji in it is two UTF-16 units
+// but four bytes, and the cap is about storage.
+export function payloadBytes(payload) {
+  return new TextEncoder().encode(payload).length
+}
 
 function pick(list, random) {
   return list[random % list.length]
@@ -55,6 +67,12 @@ function json(body, status = 200) {
 
 async function handleSave(request, env) {
   let body
+  // Turn away an oversized upload before reading it. The header can be absent
+  // or wrong, so the real check on the payload below still stands; this only
+  // spares the Worker from parsing megabytes it is going to refuse anyway.
+  // The envelope adds JSON escaping on top of the payload, hence the headroom.
+  const declared = Number(request.headers.get('content-length'))
+  if (Number.isFinite(declared) && declared > MAX_PAYLOAD_BYTES * 2) return json({ error: 'too-large' }, 413)
   try {
     body = await request.json()
   } catch {
@@ -63,7 +81,7 @@ async function handleSave(request, env) {
 
   const payload = body?.payload
   if (typeof payload !== 'string' || !payload) return json({ error: 'no-payload' }, 400)
-  if (payload.length > MAX_PAYLOAD_BYTES) return json({ error: 'too-large' }, 413)
+  if (payloadBytes(payload) > MAX_PAYLOAD_BYTES) return json({ error: 'too-large' }, 413)
 
   // An existing code overwrites in place; otherwise mint a new one.
   let code = normalizeCode(body?.code)
@@ -77,7 +95,13 @@ async function handleSave(request, env) {
     code = makeCode(values)
   }
 
-  await env.BACKUPS.put(code, payload, { expirationTtl: TTL_SECONDS })
+  // A write can fail for reasons the family cannot fix and should not be told
+  // are their connection: the namespace is full, or KV is having a bad minute.
+  try {
+    await env.BACKUPS.put(code, payload, { expirationTtl: TTL_SECONDS })
+  } catch {
+    return json({ error: 'storage' }, 507)
+  }
   return json({ code, savedAt: Date.now() })
 }
 

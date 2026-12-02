@@ -1,4 +1,4 @@
-import { normalizeCode as canonicalCode, isValidCode } from '../worker/index.js'
+import { MAX_PAYLOAD_BYTES, normalizeCode as canonicalCode, isValidCode, payloadBytes } from '../worker/index.js'
 import { normalizeStore } from './profiles.js'
 
 export { isValidCode }
@@ -40,6 +40,7 @@ const MESSAGES = {
   'bad-code': 'That does not look like a backup code.',
   'too-large': 'This backup is too big to upload.',
   'no-payload': 'There was nothing to back up.',
+  storage: 'The backup service could not save this right now. Your progress is still on this device; try again later.',
 }
 
 function friendly(error) {
@@ -47,10 +48,14 @@ function friendly(error) {
 }
 
 export async function saveBackup(store, code = null, fetcher = fetch) {
+  const payload = packStore(store)
+  // Same limit as the server, checked here so an oversized backup fails with
+  // a clear message instead of a slow upload that is then refused.
+  if (payloadBytes(payload) > MAX_PAYLOAD_BYTES) throw new Error(MESSAGES['too-large'])
   const response = await fetcher('/api/backup', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ code: code || undefined, payload: packStore(store) }),
+    body: JSON.stringify({ code: code || undefined, payload }),
   })
   if (!response.ok) throw new Error(friendly(await readError(response)))
   const body = await response.json()

@@ -145,7 +145,7 @@ export function ChunkQuestion({ item, onAnswer, feedback }) {
 // Shared by every mode that asks the player to spell the whole word. The
 // keyboard handling is the reason it is shared: get one attribute wrong and the
 // phone quietly offers the answer above the keys.
-function SpellingInput({ id, label, placeholder, item, onAnswer, feedback }) {
+export function SpellingInput({ id, label, placeholder, item, onAnswer, feedback }) {
   const [value, setValue] = useState('')
   const inputRef = useRef(null)
   const disabled = Boolean(feedback)
@@ -217,60 +217,66 @@ function SpellingInput({ id, label, placeholder, item, onAnswer, feedback }) {
         readOnly
         placeholder={placeholder}
       />
-      <p className="spelling-keyboard-hint"><i aria-hidden="true" /> Dotted keys are vowels</p>
-      <div className="spelling-keyboard" role="group" aria-label="Spelling keyboard">
-        {SPELLING_KEY_ROWS.map((row, rowIndex) => (
-          <div className="spelling-keyboard-row" key={row.join('')}>
-            {row.map((letter) => {
-              const vowel = VOWELS.has(letter)
-              return (
-                <button
-                  className={`spelling-key ${vowel ? 'is-vowel' : ''}`}
-                  type="button"
-                  key={letter}
-                  tabIndex={-1}
-                  disabled={disabled}
-                  onMouseDown={keepFocus}
-                  onClick={() => addCharacter(letter)}
-                  aria-label={vowel ? `${letter}, vowel` : undefined}
-                >
-                  {letter}
-                </button>
-              )
-            })}
-            {rowIndex === SPELLING_KEY_ROWS.length - 1 ? extraKeys.map((character) => (
-              <button
-                className="spelling-key spelling-extra"
-                type="button"
-                key={character}
-                tabIndex={-1}
-                disabled={disabled}
-                onMouseDown={keepFocus}
-                onClick={() => addCharacter(character)}
-                aria-label={character === "'" ? 'Apostrophe' : 'Hyphen'}
-              >
-                {character}
-              </button>
-            )) : null}
-            {rowIndex === SPELLING_KEY_ROWS.length - 1 ? (
-              <button
-                className="spelling-key spelling-delete"
-                type="button"
-                tabIndex={-1}
-                disabled={disabled || !value}
-                onMouseDown={keepFocus}
-                onClick={removeCharacter}
-                aria-label="Delete last letter"
-              >
-                ⌫
-              </button>
-            ) : null}
+      {/* Once answered the keyboard can do nothing, and on a phone it is what
+          pushes the feedback off the screen, so it steps out of the way. */}
+      {disabled ? null : (
+        <>
+          <p className="spelling-keyboard-hint"><i aria-hidden="true" /> Dotted keys are vowels</p>
+          <div className="spelling-keyboard" role="group" aria-label="Spelling keyboard">
+            {SPELLING_KEY_ROWS.map((row, rowIndex) => (
+              <div className="spelling-keyboard-row" key={row.join('')}>
+                {row.map((letter) => {
+                  const vowel = VOWELS.has(letter)
+                  return (
+                    <button
+                      className={`spelling-key ${vowel ? 'is-vowel' : ''}`}
+                      type="button"
+                      key={letter}
+                      tabIndex={-1}
+                      disabled={disabled}
+                      onMouseDown={keepFocus}
+                      onClick={() => addCharacter(letter)}
+                      aria-label={vowel ? `${letter}, vowel` : undefined}
+                    >
+                      {letter}
+                    </button>
+                  )
+                })}
+                {rowIndex === SPELLING_KEY_ROWS.length - 1 ? extraKeys.map((character) => (
+                  <button
+                    className="spelling-key spelling-extra"
+                    type="button"
+                    key={character}
+                    tabIndex={-1}
+                    disabled={disabled}
+                    onMouseDown={keepFocus}
+                    onClick={() => addCharacter(character)}
+                    aria-label={character === "'" ? 'Apostrophe' : 'Hyphen'}
+                  >
+                    {character}
+                  </button>
+                )) : null}
+                {rowIndex === SPELLING_KEY_ROWS.length - 1 ? (
+                  <button
+                    className="spelling-key spelling-delete"
+                    type="button"
+                    tabIndex={-1}
+                    disabled={disabled || !value}
+                    onMouseDown={keepFocus}
+                    onClick={removeCharacter}
+                    aria-label="Delete last letter"
+                  >
+                    ⌫
+                  </button>
+                ) : null}
+              </div>
+            ))}
           </div>
-        ))}
-      </div>
-      <button className="check-button" type="submit" disabled={disabled || !value.trim()}>
-        Check my spelling
-      </button>
+          <button className="check-button" type="submit" disabled={disabled || !value.trim()}>
+            Check my spelling
+          </button>
+        </>
+      )}
     </form>
   )
 }

@@ -43,9 +43,20 @@ import {
   xpIntoLevel,
   xpToNextLevel,
 } from './game.js'
+import {
+  FAST_LANE_STEPS, MODES as MODES_FOR_PLANNER, PATTERN_MODES, RETURN_INTERVALS, REVIEW_INTERVALS, dayOf, isRetired, scheduleReturn,
+  scheduleReview, startOfDay,
+} from './game.js'
 import { WORD_TIERS } from './words.js'
 
 const ALL_WORDS = WORD_TIERS.flatMap((tier) => tier.words)
+
+// Local wall-clock times in January 2026, so every day-boundary test means the
+// same thing in whatever time zone the suite runs in. localTime(10) is local
+// midnight at the start of 10 January.
+const DAY_MS = 86_400_000
+const localTime = (date, hours = 0, minutes = 0) => new Date(2026, 0, date, hours, minutes).getTime()
+const DAY_ONE = Date.UTC(2026, 0, 1) / DAY_MS
 
 describe('progress', () => {
   it('awards more than participation XP for a correct answer', () => {
@@ -96,7 +107,6 @@ describe('progress', () => {
 
 describe('mastery ladder', () => {
   const words = [{ word: 'said' }, { word: 'they' }, { word: 'what' }]
-  const DAY = 86_400_000
 
   it('counts nothing on a fresh profile', () => {
     expect(passedCount(newProgress(), words)).toBe(0)
@@ -126,10 +136,17 @@ describe('mastery ladder', () => {
   })
 
   it('records each distinct day a word was typed right', () => {
-    const one = awardAnswer(newProgress(), 'said', true, { mode: 'type', now: DAY * 10 }).progress
-    const same = awardAnswer(one, 'said', true, { mode: 'type', now: DAY * 10 + 1000 }).progress
-    const later = awardAnswer(same, 'said', true, { mode: 'type', now: DAY * 12 }).progress
-    expect(later.mastered.said.typedDays).toEqual([10, 12])
+    const one = awardAnswer(newProgress(), 'said', true, { mode: 'type', now: localTime(10, 9) }).progress
+    const same = awardAnswer(one, 'said', true, { mode: 'type', now: localTime(10, 9) + 1000 }).progress
+    const later = awardAnswer(same, 'said', true, { mode: 'type', now: localTime(12, 9) }).progress
+    expect(later.mastered.said.typedDays).toEqual([DAY_ONE + 9, DAY_ONE + 11])
+  })
+
+  it('counts an after-school and an after-dinner trail as one day', () => {
+    const school = awardAnswer(newProgress(), 'said', true, { mode: 'type', now: localTime(10, 16, 50) }).progress
+    const dinner = awardAnswer(school, 'said', true, { mode: 'type', now: localTime(10, 19, 30) }).progress
+    const bedtime = awardAnswer(dinner, 'said', true, { mode: 'type', now: localTime(10, 23, 59) }).progress
+    expect(bedtime.mastered.said.typedDays).toEqual([DAY_ONE + 9])
   })
 
   it('passes a word off only when typed right in a pass-off trail', () => {
@@ -536,6 +553,13 @@ describe('in-session correction', () => {
     expect(retry.word).toBe('friend')
   })
 
+  it('does not bring back the meet card or the discover card on a second look', () => {
+    const retry = makeRetry({ ...word, mode: 'type', meet: true, intro: true })
+    expect(retry).not.toHaveProperty('meet')
+    expect(retry).not.toHaveProperty('intro')
+    expect(retry.retry).toBe(true)
+  })
+
   it('does not offer a typing retry on a device with no speech', () => {
     expect(makeRetry({ ...word, mode: 'type' }, { audio: false }).mode).not.toBe('type')
   })
@@ -666,5 +690,174 @@ describe('xp curve migration', () => {
   it('leaves a brand new profile at zero', () => {
     expect(normalizeProgress({}).xp).toBe(0)
     expect(newProgress().xp).toBe(0)
+  })
+})
+
+describe('pattern modes', () => {
+  // A curriculum word: hand-aligned graphemes, a focus, family options.
+  const bright = {
+    word: 'bright', sentence: 'The bright sun lit the room.', graphemes: ['b', 'r', 'igh', 't'], focus: 2,
+    distractors: ['brite', 'bryte'], options: ['igh', 'i_e', 'ie'], chunks: ['b', 'r', 'ight'], patternId: 'long-i-igh',
+  }
+  const hopping = { ...bright, word: 'hopping', graphemes: ['h', 'o', 'pp', 'i', 'ng'], focus: 2, options: ['pp', 'p'], base: 'hop', suffix: 'ing' }
+  const tier = WORD_TIERS[0].words[0]
+
+  it('keeps the round planner\'s modes and every tier word\'s modes as they were', () => {
+    expect(supportedModes(tier).every((mode) => ['listen', 'missing', 'chunks', 'memory', 'type'].includes(mode))).toBe(true)
+    expect(PATTERN_MODES.some((mode) => MODES_FOR_PLANNER.includes(mode))).toBe(false)
+  })
+
+  it('offers the pattern exercises only to words that carry what they need', () => {
+    expect(supportedModes(bright)).toEqual(expect.arrayContaining(['spot', 'gap', 'boxes', 'fix']))
+    expect(supportedModes(bright)).not.toContain('build')
+    expect(supportedModes(bright)).not.toContain('sort')
+    expect(supportedModes(hopping)).toContain('build')
+    const sort = { ...bright, bins: [{ patternId: 'a', label: 'a' }, { patternId: 'b', label: 'b' }], cards: [{ word: 'x' }, { word: 'y' }] }
+    expect(supportedModes(sort)).toContain('sort')
+    expect(supportedModes(sort, { audio: false })).not.toContain('sort')
+  })
+
+  it('brings a missed curriculum word back with its sounds in front of the child, not as memory trail', () => {
+    expect(easierMode(bright, 'type')).toBe('boxes')
+    expect(easierMode(bright, 'memory')).toBe('boxes')
+    expect(easierMode(bright, 'fix')).toBe('boxes')
+    expect(easierMode(bright, 'boxes')).toBe('gap')
+    expect(easierMode(bright, 'gap')).toBe('spot')
+    expect(easierMode(bright, 'spot')).toBe('listen')
+    expect(easierMode(bright, 'sort')).toBe('listen')
+    expect(easierMode(bright, 'listen')).not.toBe('type')
+    expect(makeRetry({ ...bright, mode: 'type' })).toMatchObject({ mode: 'boxes', retry: true })
+    expect(makeRetry({ ...bright, mode: 'type' }, { audio: false }).mode).not.toBe('type')
+  })
+
+  it('builds a suffix word again rather than boxing it', () => {
+    expect(easierMode(hopping, 'type')).toBe('build')
+    expect(easierMode(hopping, 'build')).toBe('gap')
+  })
+
+  it('falls back to the gap when a word has too few sounds for boxes', () => {
+    const tiny = { ...bright, word: 'I', graphemes: ['i'], focus: 0, options: ['i', 'y'] }
+    expect(easierMode(tiny, 'type')).toBe('gap')
+  })
+
+  it('steps a pattern mode down to one the word can do', () => {
+    const bare = { word: 'spelling', sentence: 'Spelling takes practice.', distractors: ['speling', 'spellling'] }
+    expect(resolveMode(bare, 'boxes')).toBe('listen')
+    expect(resolveMode(bright, 'sort')).toBe('spot')
+    expect(resolveMode({ ...bright, graphemes: ['b', 'r', 'igh', 't'], options: [] }, 'gap')).toBe('missing')
+  })
+})
+
+describe('days', () => {
+  it('rolls over at local midnight, not UTC midnight', () => {
+    expect(dayOf(localTime(10, 0, 1))).toBe(DAY_ONE + 9)
+    expect(dayOf(localTime(10, 16, 50))).toBe(DAY_ONE + 9)
+    expect(dayOf(localTime(10, 17, 10))).toBe(DAY_ONE + 9)
+    expect(dayOf(localTime(10, 23, 59))).toBe(DAY_ONE + 9)
+    expect(dayOf(localTime(11))).toBe(DAY_ONE + 10)
+  })
+
+  it('numbers a local date the way the old UTC day numbers did, so saved days keep their meaning', () => {
+    expect(dayOf(localTime(1, 12))).toBe(Math.floor(Date.UTC(2026, 0, 1, 12) / DAY_MS))
+  })
+
+  it('starts each day at local midnight, even across a clock change', () => {
+    expect(startOfDay(DAY_ONE + 9)).toBe(localTime(10))
+    // Every day in the year, so whichever dates this zone changes its clocks
+    // on are covered.
+    for (let day = DAY_ONE; day < DAY_ONE + 366; day += 1) {
+      const start = startOfDay(day)
+      expect(new Date(start).getHours()).toBe(0)
+      expect(dayOf(start)).toBe(day)
+      expect(dayOf(start - 1)).toBe(day - 1)
+    }
+  })
+})
+
+describe('review schedule on the word record', () => {
+  it('steps through the intervals, waits when typed early, and resets on a miss', () => {
+    // A miss on record: every step is taken.
+    const missed = { lastWrong: localTime(9, 9) }
+    let stat = { ...missed, ...scheduleReview(missed, true, localTime(10, 9)) }
+    expect(stat).toMatchObject({ reviewStep: 1, reviewDue: localTime(11), reviewRetired: 0 })
+    expect(scheduleReview(stat, true, localTime(10, 9) + 5000)).toEqual(scheduleReview(missed, true, localTime(10, 9)))
+    stat = { ...stat, ...scheduleReview(stat, true, localTime(11) + 5000) }
+    expect(stat).toMatchObject({ reviewStep: 2, reviewDue: localTime(11 + REVIEW_INTERVALS[1]), reviewRetired: 0 })
+    expect(scheduleReview(stat, false, localTime(12, 9))).toEqual({ reviewStep: 0, reviewDue: localTime(13), reviewRetired: 0 })
+  })
+
+  it('walks a word with a miss on record through every interval, then retires it', () => {
+    let stat = { lastWrong: localTime(1, 9) }
+    let now = localTime(2, 9)
+    const dues = []
+    for (let index = 0; index <= REVIEW_INTERVALS.length; index += 1) {
+      stat = { ...stat, ...scheduleReview(stat, true, now) }
+      dues.push(stat.reviewDue)
+      // Answered on the morning it comes due.
+      now = stat.reviewDue + 9 * 3_600_000
+    }
+    let date = 2
+    expect(dues).toEqual([...REVIEW_INTERVALS.map((interval) => localTime((date += interval))), 0])
+    expect(isRetired(stat)).toBe(true)
+    expect(stat.reviewStep).toBe(REVIEW_INTERVALS.length)
+  })
+
+  it('moves a never-missed word two steps at a time after its first check: 1 day, 7, 30, retired', () => {
+    let stat = {}
+    stat = { ...stat, ...scheduleReview(stat, true, localTime(1, 9)) }
+    expect(stat).toMatchObject({ reviewStep: 1, reviewDue: localTime(2) })
+    stat = { ...stat, ...scheduleReview(stat, true, localTime(2, 9)) }
+    expect(stat).toMatchObject({ reviewStep: 1 + FAST_LANE_STEPS, reviewDue: localTime(2 + REVIEW_INTERVALS[FAST_LANE_STEPS]) })
+    expect(REVIEW_INTERVALS[FAST_LANE_STEPS]).toBe(7)
+    stat = { ...stat, ...scheduleReview(stat, true, localTime(9, 9)) }
+    expect(stat).toMatchObject({ reviewStep: REVIEW_INTERVALS.length, reviewDue: localTime(39) })
+    stat = { ...stat, ...scheduleReview(stat, true, localTime(39, 9)) }
+    expect(stat).toMatchObject({ reviewDue: 0, reviewRetired: localTime(39, 9) })
+  })
+
+  it('takes a word back to retirement on the short ladder: next day, a week, retired', () => {
+    let stat = { reviewStep: REVIEW_INTERVALS.length, reviewDue: 0, reviewRetired: localTime(1), lastWrong: localTime(1) }
+    stat = { ...stat, ...scheduleReturn(stat, false, localTime(10, 9)) }
+    expect(stat).toMatchObject({ reviewStep: 0, reviewDue: localTime(11), reviewRetired: 0 })
+    // Not yet due: nothing moves.
+    expect(scheduleReturn(stat, true, localTime(10, 18))).toEqual({ reviewStep: 0, reviewDue: localTime(11), reviewRetired: 0 })
+    stat = { ...stat, ...scheduleReturn(stat, true, localTime(11, 9)) }
+    expect(stat).toMatchObject({ reviewStep: 1, reviewDue: localTime(11 + RETURN_INTERVALS[1]) })
+    // A miss on the way restarts it.
+    expect(scheduleReturn(stat, false, localTime(18, 9))).toEqual({ reviewStep: 0, reviewDue: localTime(19), reviewRetired: 0 })
+    stat = { ...stat, ...scheduleReturn(stat, true, localTime(18, 9)) }
+    expect(stat).toMatchObject({ reviewDue: 0, reviewRetired: localTime(18, 9) })
+    expect(scheduleReturn(stat, true, localTime(30, 9))).toMatchObject({ reviewDue: 0, reviewRetired: localTime(18, 9) })
+  })
+
+  it('keeps a retired word retired when spelled again, and restarts it on a miss', () => {
+    const retired = { reviewStep: REVIEW_INTERVALS.length, reviewDue: 0, reviewRetired: localTime(5) }
+    expect(scheduleReview(retired, true, localTime(40, 9))).toEqual(retired)
+    expect(scheduleReview(retired, false, localTime(40, 9))).toEqual({ reviewStep: 0, reviewDue: localTime(41), reviewRetired: 0 })
+    expect(isRetired({ reviewStep: 0, reviewDue: 0 })).toBe(false)
+  })
+
+  it('makes a word missed late in the afternoon due tomorrow, not ten minutes later', () => {
+    const missed = scheduleReview({}, false, localTime(10, 16, 50))
+    expect(missed.reviewDue).toBe(localTime(11))
+    expect(missed.reviewDue > localTime(10, 23, 59)).toBe(true)
+  })
+
+  it('is carried through every answer, not wiped by the rebuilt stat', () => {
+    const scheduled = { ...newProgress(), mastered: { said: { ...awardAnswer(newProgress(), 'said', true, { mode: 'type' }).progress.mastered.said, reviewStep: 3, reviewDue: 123 } } }
+    const next = awardAnswer(scheduled, 'said', false, { mode: 'listen' }).progress
+    expect(next.mastered.said).toMatchObject({ reviewStep: 3, reviewDue: 123 })
+  })
+
+  it('moves with a written test, since spelling on paper is independent', () => {
+    const ticked = markWritten(newProgress(), 'said', true, { now: localTime(10, 9) })
+    expect(ticked.mastered.said).toMatchObject({ reviewStep: 1, reviewDue: localTime(11) })
+    const crossed = markWritten(ticked, 'said', false, { now: localTime(12, 9) })
+    expect(crossed.mastered.said).toMatchObject({ reviewStep: 0, reviewDue: localTime(13) })
+  })
+
+  it('survives the ordinary loader', () => {
+    const saved = JSON.stringify({ mastered: { said: { right: 1, tries: 1, reviewStep: 2, reviewDue: 99 } } })
+    expect(loadProgress({ getItem: () => saved }).mastered.said).toMatchObject({ reviewStep: 2, reviewDue: 99 })
   })
 })

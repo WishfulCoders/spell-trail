@@ -393,3 +393,46 @@ describe('pack words that the tiers already carry', () => {
     expect(entry.chunks.join('')).toBe('said')
   })
 })
+
+describe('tutor fields in a saved profile', () => {
+  // A save from before the tutor existed: word stats, XP, badges, one list.
+  const before = {
+    activeId: 'kid-1',
+    profiles: [{
+      id: 'kid-1',
+      name: 'Ada',
+      color: '#56a87f',
+      avatar: 'fox',
+      createdAt: 1700000000000,
+      roundLength: 8,
+      lastSelection: { kind: 'tier', id: 'base-camp' },
+      packs: [],
+      unlocked: [],
+      progress: {
+        xp: 900, xpCurve: 2, fireflies: 12, streak: 2, bestStreak: 6, wordsPracticed: 40, correctAnswers: 31,
+        sessionsCompleted: 5, badges: ['first-step'],
+        mastered: { garden: { right: 3, tries: 4, sinceWrong: 1, lastSeen: 1700000000000, lastWrong: 1690000000000, missedModes: { type: 1 }, typedDays: [19675], passedOff: 0, written: 0 } },
+      },
+    }],
+  }
+
+  it('loads an older save unchanged apart from the new fields', () => {
+    const store = loadStore(memoryStorage({ [PROFILE_STORAGE_KEY]: JSON.stringify(before) }))
+    const { progress } = activeProfile(store)
+    const { skills, attempts, diagnosticAt, mastered, ...rest } = progress
+    const { mastered: oldMastered, ...oldRest } = before.profiles[0].progress
+    expect(rest).toEqual(oldRest)
+    expect(skills).toEqual({})
+    expect(attempts).toEqual([])
+    expect(diagnosticAt).toBe(0)
+    expect(mastered.garden).toEqual({ ...oldMastered.garden, reviewStep: 0, reviewDue: 0, reviewRetired: 0 })
+  })
+
+  it('gives a brand-new player and a migrated single-player save the same fields', () => {
+    expect(activeProfile(emptyStore()).progress).toMatchObject({ skills: {}, attempts: [], diagnosticAt: 0 })
+    const legacy = JSON.stringify({ xp: 240, wordsPracticed: 30, skills: { 'long-i-igh': { independent: 'x' } }, attempts: [{ junk: true }] })
+    const { progress } = activeProfile(loadStore(memoryStorage({ [LEGACY_KEY]: legacy })))
+    expect(progress.attempts).toEqual([])
+    expect(progress.skills['long-i-igh'].independent).toBe(0)
+  })
+})
